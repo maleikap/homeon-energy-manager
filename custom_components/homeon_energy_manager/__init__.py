@@ -24,6 +24,7 @@ DEFAULT_RUNTIME_OPTIONS = {
     "monthly_full_charge": True,
     "inverter_export_target_w": 10000,
     "inverter_charge_current_a": 80,
+    "grid_charge_planning_power_kw": 0.0,
     "inverter_discharge_current_a": 120,
     "inverter_safe_discharge_current_a": 20,
     "battery_nominal_voltage_v": 51.2,

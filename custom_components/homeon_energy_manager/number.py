@@ -68,6 +68,16 @@ NUMBERS = [
         80,
     ),
     (
+        "grid_charge_planning_power_kw",
+        "Limit mocy planowania ładowania z sieci (0 = auto)",
+        0,
+        1000,
+        0.1,
+        "kW",
+        "mdi:battery-clock",
+        0,
+    ),
+    (
         "inverter_discharge_current_a",
         "Prąd rozładowania",
         0,
@@ -167,7 +177,7 @@ class HomeOnNumber(CoordinatorEntity, NumberEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.62",
+            "sw_version": "1.2.63",
         }
 
     @property

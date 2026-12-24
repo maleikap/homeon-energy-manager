@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.63
+
+- Tanie ładowanie uwzględnia przewidywane droższe zużycie domu również po terminie przygotowania rezerwy nocnej. Dodatkowy zakup musi się opłacać po uwzględnieniu prognozy PV, sprawności i kosztu zużycia baterii.
+- Dodano diagnostykę godzin i ilości dodatkowego zakupu oraz opcjonalny limit mocy używany wyłącznie do planowania (0 = automatycznie). Limit nie zmienia prądu ładowania falownika.
+
 ## 1.2.62
 
 - Dodano automatyczne wykrywanie sześciu programów Time of Use integracji Solarman: `select.ss_prog*_time`, `select.ss_prog*_charge` i `number.ss_prog*_capacity`.

@@ -210,6 +210,122 @@ class BehavioralManagerSimulationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("00:00", plan["windows"])
         self.assertLess(plan["grid_charge_target_soc"], 95.0)
 
+    def test_grid_savings_respects_remaining_slot_power_and_known_future_prices(self):
+        now = datetime(2026, 12, 24, 5, 48, tzinfo=WARSAW)
+        coordinator = self.make_coordinator(now)
+        prices = [0.33, 0.41, 0.39, 0.53] + [0.86] * 15
+        self.set_prices(coordinator, now.replace(minute=0), prices, prices)
+        args = dict(
+            soc=33.0, capacity_kwh=30.0, floor_soc=18.0, charge_kw=6.0,
+            load_kw=1.5, hourly_profile={}, pv_today_kwh=1.0, pv_tomorrow_kwh=None,
+        )
+
+        plan = dict(coordinator._grid_savings_plan(BUY, prices[0], **args))
+        current = next(slot for slot in plan if slot.start.hour == 5)
+        self.assertAlmostEqual(1.2, plan[current], places=2)
+        self.assertTrue(all(slot.start.hour < 9 for slot in plan))
+        self.assertGreater(sum(plan.values()), 8.0)
+
+        states = coordinator.hass.states
+        gap_prices = rows(now.replace(minute=0), prices)
+        del gap_prices[2]
+        states.set(BUY, prices[0], {"today_prices": gap_prices})
+        self.assertEqual([], coordinator._grid_savings_plan(BUY, prices[0], **args))
+
+    def test_grid_savings_does_not_buy_when_pv_covers_load_or_spread_is_too_small(self):
+        now = datetime(2026, 12, 24, 5, 0, tzinfo=WARSAW)
+        coordinator = self.make_coordinator(now)
+        prices = [0.33, 0.41, 0.39, 0.53] + [0.86] * 15
+        self.set_prices(coordinator, now, prices, prices)
+        args = dict(
+            soc=65.0, capacity_kwh=30.0, floor_soc=18.0, charge_kw=6.0,
+            load_kw=1.0, hourly_profile={}, pv_today_kwh=40.0, pv_tomorrow_kwh=None,
+        )
+        self.assertEqual([], coordinator._grid_savings_plan(BUY, prices[0], **args))
+        self.assertEqual([], coordinator._grid_savings_plan(BUY, prices[0], **(args | {"pv_today_kwh": None})))
+        flat = [0.60, 0.62] + [0.65] * 17
+        self.set_prices(coordinator, now, flat, flat)
+        self.assertEqual([], coordinator._grid_savings_plan(
+            BUY, flat[0], **(args | {"pv_today_kwh": 0.0, "soc": 33.0}),
+        ))
+
+    def test_grid_savings_prefers_cheaper_daytime_purchase_before_evening_peak(self):
+        now = datetime(2026, 12, 24, 5, 0, tzinfo=WARSAW)
+        coordinator = self.make_coordinator(now)
+        prices = [0.80] * 6 + [0.32, 0.31, 0.33] + [1.35] * 10
+        self.set_prices(coordinator, now, prices, prices)
+        plan = coordinator._grid_savings_plan(
+            BUY, prices[0], soc=65.0, capacity_kwh=30.0, floor_soc=18.0, charge_kw=6.0,
+            load_kw=1.5, hourly_profile={}, pv_today_kwh=0.0, pv_tomorrow_kwh=None,
+        )
+        self.assertTrue(plan)
+        self.assertTrue(all(slot.start.hour in {11, 12, 13} for slot, _ in plan))
+
+    def test_grid_savings_weak_pv_trajectory_reduces_expensive_import(self):
+        start = datetime(2026, 12, 24, 5, 0, tzinfo=WARSAW)
+        prices = [0.33, 0.39, 0.38, 0.50] + [0.86] * 15
+        coordinator = self.make_coordinator(start)
+        capacity, floor, efficiency, load = 30.0, 5.4, 0.94, 1.5
+
+        def replay(use_plan: bool) -> float:
+            energy, expensive_import = capacity * 0.33, 0.0
+            for index, price in enumerate(prices):
+                now = start + timedelta(hours=index)
+                Clock.set(now)
+                coordinator.hass.states.set(BUY, price, {"today_prices": rows(start, prices)})
+                plan = coordinator._grid_savings_plan(
+                    BUY, price, soc=energy / capacity * 100, capacity_kwh=capacity,
+                    floor_soc=18, charge_kw=6, load_kw=load, hourly_profile={},
+                    pv_today_kwh=0.0, pv_tomorrow_kwh=None,
+                ) if use_plan else []
+                bought = next((kwh for slot, kwh in plan if slot.start == now), 0.0)
+                if bought > 0.0:
+                    self.assertLess(index, 4)
+                    self.assertLessEqual(bought, 6.0)
+                supplied = min(load, max(0.0, energy - floor) * efficiency)
+                energy -= supplied / efficiency
+                energy += bought
+                self.assertLessEqual(energy, capacity * 0.95)
+                if index >= 4:
+                    expensive_import += load - supplied
+            return expensive_import
+
+        self.assertLess(replay(True), replay(False) - 8.0)
+
+    async def test_manager_uses_cheap_hours_after_reserve_deadline_to_avoid_daytime_import(self):
+        now = datetime(2026, 12, 24, 6, 20, tzinfo=WARSAW)
+        coordinator = self.make_coordinator(now, runtime={
+            "dry_run": True, "monthly_full_charge": False, "battery_trade": False,
+            "grid_charge_planning_power_kw": 6.0, "battery_capacity_kwh": 30.0,
+        })
+        coordinator.entry.data.update({
+            "soc_sensor": "sensor.test_soc", "battery_power_sensor": "sensor.test_battery_power",
+            "pv_power_sensor": "sensor.test_pv_power", "load_power_sensor": "sensor.test_load_power",
+            "grid_power_sensor": "sensor.test_grid_power", "buy_price_sensor": BUY,
+            "sell_price_sensor": SELL, "pv_forecast_today_sensor": "sensor.test_pv_today",
+            "pv_forecast_tomorrow_sensor": "sensor.test_pv_tomorrow",
+        })
+        self.configure_solarman_tou_slots(coordinator)
+        states = coordinator.hass.states
+        for key, value in {
+            "soc": 33, "battery_power": 1500, "pv_power": 0,
+            "load_power": 1500, "grid_power": 0, "pv_today": 1, "pv_tomorrow": 1,
+        }.items():
+            states.set(f"sensor.test_{key}", value)
+        prices = [0.33, 0.40, 0.53] + [0.95] * 15
+        self.set_prices(coordinator, now.replace(minute=0), prices, [0.40] * len(prices))
+
+        result = await coordinator._async_update_data()
+
+        self.assertEqual("CHEAP_CHARGE", result["mode"])
+        self.assertIn("Tani zakup dla domu", result["reason"])
+        self.assertIn("06:00", result["grid_savings_windows"])
+        self.assertGreater(result["cheap_charge_grid_target_soc"], 33.0)
+        self.assertLessEqual(result["cheap_charge_grid_target_soc"], 33.0 + 4.0 / 30.0 * 100.0)
+        self.assertEqual(6.0, result["cheap_charge_estimated_power_kw"])
+        self.assertEqual(round(result["cheap_charge_grid_target_soc"]), result["inverter_tou_target_soc"])
+        self.assertEqual([], coordinator.hass.services.calls)
+
     def test_expensive_bridge_slot_charges_only_until_later_cheaper_hour(self):
         now = datetime(2026, 10, 21, 0, 0, tzinfo=WARSAW)
         coordinator = self.make_coordinator(now)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import math
 from typing import Any
@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
+from .grid_shift import GridShiftHour, plan_grid_shift
 from .learning import monthly_full_charge_state, update_learning
 from .planner import build_planner_data
 
@@ -1104,6 +1105,82 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         return sorted(by_minute.values(), key=lambda x: x["dt"])
 
+    def _grid_savings_plan(
+        self,
+        price_entity: str | list[str] | tuple[str, ...] | None,
+        current_price: float,
+        *,
+        soc: float,
+        capacity_kwh: float,
+        floor_soc: float,
+        charge_kw: float,
+        load_kw: float,
+        hourly_profile: dict[str, Any],
+        pv_today_kwh: float | None,
+        pv_tomorrow_kwh: float | None,
+    ) -> list[tuple[GridShiftHour, float]]:
+        """Use known buy prices and chronological net load, not a fixed SOC target."""
+        now = dt_util.as_local(dt_util.now())
+        current_hour = now.replace(minute=0, second=0, microsecond=0)
+        start = int(current_hour.timestamp())
+        forecast = {now.date(): pv_today_kwh, now.date() + timedelta(days=1): pv_tomorrow_kwh}
+        prices: dict[int, list[float]] = {}
+        for point in self._price_points_for_entity(price_entity, current_price):
+            stamp = point["dt"].timestamp()
+            price = point["price"]
+            if stamp >= now.timestamp() and math.isfinite(price):
+                prices.setdefault(start + int((stamp - start) // 3600) * 3600, []).append(price)
+
+        latitude = self._as_float(getattr(self.hass.config, "latitude", 52.0), 52.0) or 52.0
+        latitude_rad = math.radians(latitude)
+        timeline = []
+        weights: dict[date, float] = {}
+        # Include the rest of tomorrow for PV normalization even when the
+        # price/charging horizon ends earlier. Never pull later PV into morning.
+        for stamp in range(start, start + 49 * 3600, 3600):
+            hour = datetime.fromtimestamp(stamp, now.tzinfo)
+            day = hour.date()
+            if day not in forecast:
+                break
+            duration = min(1.0, max(0.0, (stamp + 3600 - now.timestamp()) / 3600.0))
+            midpoint = hour.hour + 1.0 - duration / 2.0
+            declination = math.radians(23.45 * math.sin(math.tau * (284 + hour.timetuple().tm_yday) / 365))
+            elevation = (
+                math.sin(latitude_rad) * math.sin(declination)
+                + math.cos(latitude_rad) * math.cos(declination)
+                * math.cos(math.radians(15 * (midpoint - 12)))
+            )
+            weight = max(0.0, elevation) ** 1.25 * duration
+            weights[day] = weights.get(day, 0.0) + weight
+            timeline.append((stamp, hour, duration, weight))
+
+        hours: list[GridShiftHour] = []
+        for stamp, hour, duration, weight in timeline[:24]:
+            day = hour.date()
+            pv_kwh = forecast[day]
+            if stamp not in prices or pv_kwh is None or not math.isfinite(pv_kwh):
+                break  # No economic purchase based on gaps in price or forecast.
+            bucket = hourly_profile.get(f"{hour.hour:02d}")
+            learned_load_w = self._as_float(bucket.get("avg_load_w"), None) if isinstance(bucket, dict) else None
+            expected_load_kw = learned_load_w / 1000.0 if learned_load_w is not None and learned_load_w > 0 else load_kw
+            pv_generation = max(0.0, pv_kwh) * weight / max(weights[day], 0.0001)
+            hours.append(GridShiftHour(
+                hour, max(prices[stamp]), min(prices[stamp]),
+                expected_load_kw * duration - pv_generation, duration,
+            ))
+
+        allocations = plan_grid_shift(
+            hours,
+            stored_kwh=capacity_kwh * soc / 100.0,
+            floor_kwh=capacity_kwh * floor_soc / 100.0,
+            ceiling_kwh=capacity_kwh * 0.95,
+            charge_kw=charge_kw,
+            charge_efficiency=min(1.0, max(0.5, self._runtime_float("battery_charge_efficiency_percent", 94) / 100)),
+            discharge_efficiency=min(1.0, max(0.5, self._runtime_float("battery_discharge_efficiency_percent", 94) / 100)),
+            cycle_cost=max(0.0, self._runtime_float("economic_battery_cycle_cost", 0.15)),
+        )
+        return [(hour, kwh) for hour, kwh in zip(hours, allocations) if kwh > 0.05]
+
     def _cheap_grid_charge_plan(
         self,
         price_entity: str | list[str] | tuple[str, ...] | None,
@@ -1116,6 +1193,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         expected_net_load_w: float = 0.0,
         hourly_profile: dict[str, Any] | None = None,
         maximum_target_soc: float = 95.0,
+        charge_power_limit_kw: float = 0.0,
     ) -> dict[str, Any]:
         """Choose the cheapest hours that finish before the reserve is needed."""
         now = dt_util.now()
@@ -1155,6 +1233,8 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         battery_c_rate = min(2.0, max(0.05, self._runtime_float("battery_max_charge_c_rate", 0.5)))
         battery_charge_limit_kw = max(0.5, battery_capacity_kwh * battery_c_rate)
         estimated_charge_kw = min(inverter_power_kw, battery_charge_limit_kw)
+        if charge_power_limit_kw > 0.0:
+            estimated_charge_kw = min(estimated_charge_kw, charge_power_limit_kw)
 
         # Do not wait for the emergency SOC. Estimate how long the battery can
         # supply the home above a small buffer over the inverter minimum and
@@ -3085,8 +3165,10 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         buy_price = self._state_float_by_entity(buy_price_entities[0])
         sell_price_sensor_state = self._state_float_by_entity(sell_price_entities[0])
 
-        pv_today = self._state_float_by_key(CONF_PV_FORECAST_TODAY_SENSOR)
-        pv_tomorrow = self._state_float_by_key(CONF_PV_FORECAST_TOMORROW_SENSOR)
+        today_forecast = self._state_float_by_key(CONF_PV_FORECAST_TODAY_SENSOR, None)
+        tomorrow_forecast = self._state_float_by_key(CONF_PV_FORECAST_TOMORROW_SENSOR, None)
+        pv_today = today_forecast or 0.0
+        pv_tomorrow = tomorrow_forecast or 0.0
 
         sell_stats = self._price_stats_from_entity(
             sell_price_entities,
@@ -3597,6 +3679,14 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         economic_charge_ready_by_hour = (
             16 if pv_coverage_ratio >= 0.80 else reserve_ready_by_hour
         )
+        grid_charge_caps = []
+        measured_voltage_v = float(battery_voltage.get("voltage", 0.0))
+        configured_charge_current_a = self._runtime_float("inverter_charge_current_a", HOMEON_CHARGE_CURRENT_A)
+        if battery_voltage.get("available") and measured_voltage_v > 0.0 and configured_charge_current_a > 0.0:
+            grid_charge_caps.append(measured_voltage_v * configured_charge_current_a / 1000.0)
+        planning_power_kw = self._runtime_float("grid_charge_planning_power_kw", 0.0)
+        if planning_power_kw > 0.0:
+            grid_charge_caps.append(planning_power_kw)
 
         cheap_grid_charge_plan = self._cheap_grid_charge_plan(
             buy_price_entities,
@@ -3608,6 +3698,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             min_soc,
             max(avg_night_load_w, load_power - pv_power, 200.0),
             hourly_profile,
+            charge_power_limit_kw=min(grid_charge_caps, default=0.0),
         )
         profit_recharge_plan: dict[str, Any] = {
             "schedule_available": False,
@@ -3702,6 +3793,42 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 )
             )
         )
+        grid_savings_windows = []
+        if (
+            not off_grid_active and not data_quality_errors
+            and not battery_voltage_high_lock and not battery_voltage_low_lock
+            and soc > emergency_soc and configured_charge_current_a > 0.0
+        ):
+            grid_savings_windows = self._grid_savings_plan(
+                buy_price_entities, buy_price,
+                soc=soc, capacity_kwh=battery_capacity_kwh,
+                floor_soc=max(min_soc, emergency_soc) + 3.0,
+                charge_kw=cheap_grid_charge_plan["estimated_charge_kw"],
+                load_kw=max(0.0, target_expected_24h_consumption_kwh / 24.0),
+                hourly_profile=hourly_profile,
+                pv_today_kwh=remaining_pv_today_kwh if today_forecast is not None and today_forecast >= 0.0 else None,
+                pv_tomorrow_kwh=pv_tomorrow_for_control if tomorrow_forecast is not None and tomorrow_forecast >= 0.0 else None,
+            )
+        local_now = dt_util.as_local(dt_util.now())
+        current_slot_ts = local_now.replace(minute=0, second=0, microsecond=0).timestamp()
+        economical_slot_kwh = next(
+            (kwh for slot, kwh in grid_savings_windows if slot.start.timestamp() == current_slot_ts), 0.0,
+        )
+        economical_target = min(95.0, soc + economical_slot_kwh / max(battery_capacity_kwh, 0.1) * 100.0)
+        if not grid_charge_blocked_by_pv and economical_target >= soc + 1.0 and not (
+            cheap_grid_charge_plan.get("bridge_charge_only", False)
+            or cheap_grid_charge_plan.get("recover_missed_reserve_now", False)
+        ):
+            reserve_target = cheap_grid_charge_plan["grid_charge_target_soc"] if cheap_grid_charge_plan["charge_now"] else soc
+            reserve_slot_kwh = cheap_grid_charge_plan["current_slot_charge_kwh"] if cheap_grid_charge_plan["charge_now"] else 0.0
+            cheap_grid_charge_plan["charge_now"] = True
+            cheap_grid_charge_plan["grid_charge_target_soc"] = max(economical_target, reserve_target)
+            cheap_grid_charge_plan["current_slot_charge_kwh"] = max(economical_slot_kwh, reserve_slot_kwh)
+            cheap_grid_charge_plan["reason"] = (
+                f"Tani zakup dla domu przed droższymi godzinami: {economical_slot_kwh:.2f} kWh "
+                f"do magazynu; cel tego okna "
+                f"{cheap_grid_charge_plan['grid_charge_target_soc']:.1f}% po uwzględnieniu PV i strat."
+            )
         if grid_charge_blocked_by_pv and cheap_grid_charge_plan.get("charge_now", False):
             cheap_grid_charge_plan["charge_now"] = False
             cheap_grid_charge_plan["reason"] = (
@@ -4244,6 +4371,10 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             "cheap_charge_windows": cheap_grid_charge_plan.get("windows", "brak"),
             "cheap_charge_required_hours": cheap_grid_charge_plan.get("required_hours", 0),
             "cheap_charge_missing_kwh": cheap_grid_charge_plan.get("missing_kwh", 0.0),
+            "grid_savings_windows": ", ".join(
+                f"{slot.start:%d.%m %H:%M} ({slot.buy_price:.3f} PLN/kWh)" for slot, _ in grid_savings_windows
+            )[:240] or "brak",
+            "grid_savings_planned_kwh": round(sum(kwh for _, kwh in grid_savings_windows), 2),
             "cheap_charge_estimated_power_kw": cheap_grid_charge_plan.get("estimated_charge_kw", 0.0),
             "cheap_charge_inverter_power_kw": cheap_grid_charge_plan.get("inverter_power_kw", 0.0),
             "cheap_charge_battery_c_rate": cheap_grid_charge_plan.get("battery_c_rate", 0.0),

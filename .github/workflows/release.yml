@@ -9,6 +9,11 @@ on:
       - hacs.json
       - .github/workflows/release.yml
   workflow_dispatch:
+    inputs:
+      cleanup_old_versions:
+        description: Explicitly remove old releases, tags and merged branches
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -68,6 +73,7 @@ jobs:
           fi
 
       - name: Keep only the two newest versions
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_old_versions }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -102,6 +108,7 @@ jobs:
           printf 'Pozostawione wersje: %s, %s\n' "${keep_tags[0]}" "${keep_tags[1]}"
 
       - name: Remove obsolete merged branches
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_old_versions }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

@@ -310,6 +310,8 @@ SENSORS = [
     ("cheap_charge_windows", "Tanie ładowanie — wybrane godziny", None, "mdi:clock-check"),
     ("cheap_charge_required_hours", "Tanie ładowanie — liczba godzin", "h", "mdi:timer-outline"),
     ("cheap_charge_missing_kwh", "Tanie ładowanie — brakująca energia", UnitOfEnergy.KILO_WATT_HOUR, "mdi:battery-plus"),
+    ("grid_savings_windows", "Tani zakup dla domu — godziny", None, "mdi:clock-check"),
+    ("grid_savings_planned_kwh", "Tani zakup dla domu — planowana energia baterii", UnitOfEnergy.KILO_WATT_HOUR, "mdi:battery-plus"),
     ("cheap_charge_estimated_power_kw", "Tanie ładowanie — szacowana moc", "kW", "mdi:flash"),
     ("cheap_charge_inverter_power_kw", "Tanie ładowanie — moc falownika", "kW", "mdi:solar-power-variant"),
     ("cheap_charge_battery_c_rate", "Tanie ładowanie — limit C-rate", "C", "mdi:battery-clock"),
@@ -377,7 +379,7 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.62",
+            "sw_version": "1.2.63",
         }
 
     @property
