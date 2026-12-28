@@ -99,6 +99,7 @@ def install_homeassistant_stubs() -> None:
 class FakeState:
     state: str
     attributes: dict = field(default_factory=dict)
+    last_reported: datetime = field(default_factory=Clock.now)
 
 
 class FakeStates:
@@ -123,7 +124,11 @@ class FakeServices:
         if domain == "switch":
             self.states.set(entity_id, "on" if service == "turn_on" else "off")
         elif domain == "number":
-            self.states.set(entity_id, data["value"])
+            previous = self.states.get(entity_id)
+            self.states.set(
+                entity_id, data["value"],
+                previous.attributes if previous is not None else {},
+            )
         elif domain == "select":
             previous = self.states.get(entity_id)
             self.states.set(

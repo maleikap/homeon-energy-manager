@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.64
+
+- Opcjonalne ładowanie Deye z nadwyżki Huawei po AC przez istniejący sterownik Deye. Tryb jest domyślnie wyłączony, ma oddzielny limit prądu i nie zastępuje zwykłego ładowania z PV ani zaplanowanego ładowania z sieci.
+- Korekta mocy na podstawie pomiaru przyłącza tylko po potwierdzeniu zakresu pomiaru. Bez potwierdzenia sterowanie jest szacunkowe.
+- Dodano diagnostykę produkcji, nadwyżki, prądu, pomiaru importu/eksportu i przyczyn wstrzymania. Brak odczytu Huawei w dzień wstrzymuje tryb, w nocy nadwyżka wynosi 0 W.
+
 ## 1.2.63
 
 - Tanie ładowanie uwzględnia przewidywane droższe zużycie domu również po terminie przygotowania rezerwy nocnej. Dodatkowy zakup musi się opłacać po uwzględnieniu prognozy PV, sprawności i kosztu zużycia baterii.

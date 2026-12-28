@@ -902,6 +902,199 @@ class BehavioralManagerSimulationTests(unittest.IsolatedAsyncioTestCase):
             coordinator.hass.states.set(f"number.ss_prog{slot}_capacity", str(10 + slot))
         coordinator.hass.states.set("switch.ss_use_timer", use_timer)
 
+    def configure_huawei_ac(self, *, metered=False, dry_run=False, buy=0.70, soc=42):
+        now = datetime(2026, 6, 15, 11, 0, tzinfo=WARSAW)
+        coordinator = self.make_coordinator(now, runtime={
+            "dry_run": dry_run, "battery_capacity_kwh": 18.6,
+            "monthly_full_charge": False, "battery_trade": False, "profit_mode": False,
+        })
+        coordinator.entry.data.update({
+            "soc_sensor": "sensor.test_soc", "battery_power_sensor": "sensor.test_battery_power",
+            "battery_voltage_sensor": "sensor.test_battery_voltage",
+            "pv_power_sensor": "sensor.test_pv_power", "load_power_sensor": "sensor.test_load_power",
+            "grid_power_sensor": "sensor.test_grid_power", "grid_connection_sensor": "binary_sensor.test_grid",
+            "buy_price_sensor": BUY, "sell_price_sensor": SELL,
+            "night_consumption_kwh": 2.0, "huawei_ac_enabled": True, "huawei_ac_max_current_a": 25,
+            "huawei_ac_grid_meter_confirmed": metered,
+        })
+        self.configure_solarman_tou_slots(coordinator)
+        states = coordinator.hass.states
+        states.set("sun.sun", "above_horizon")
+        states.set("binary_sensor.test_grid", "on")
+        states.set("sensor.test_soc", soc)
+        states.set("sensor.test_battery_voltage", 50, {"unit_of_measurement": "V"})
+        for key, value in {"battery_power": 0, "pv_power": 0, "load_power": 200, "grid_power": 200}.items():
+            states.set(f"sensor.test_{key}", value, {"unit_of_measurement": "W"})
+        states.set("sensor.inwerter_moc_czynna", 2.5, {"unit_of_measurement": "kW"})
+        states.set("sensor.huawei_nadwyzka_ac_szacowana", 2400, {"unit_of_measurement": "W"})
+        states.set("number.inverter_battery_max_charging_current", 80, {"min": 0, "max": 80, "step": 1})
+        self.set_prices(coordinator, now, [buy] * 13, [0.42] * 13)
+        return coordinator
+
+    async def test_huawei_night_zero_and_missing_daytime_data_are_distinct(self):
+        c = self.configure_huawei_ac()
+        states = c.hass.states
+        states.set("sensor.inwerter_moc_czynna", "unavailable")
+        day = await c._async_update_data()
+        self.assertIn("Brak świeżego odczytu", day["huawei_ac_reason"])
+        self.assertIsNone(day["huawei_ac_power_w"])
+        self.assertNotEqual("HUAWEI_AC_CHARGE", day["mode"])
+        Clock.set(Clock.now().replace(hour=22))
+        states.set("sun.sun", "below_horizon")
+        night = await c._async_update_data()
+        self.assertEqual(0.0, night["huawei_ac_power_w"])
+        self.assertEqual(0.0, night["huawei_ac_surplus_w"])
+        self.assertEqual(0.0, night["huawei_ac_target_current_a"])
+        self.assertIn("Noc", night["huawei_ac_reason"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+
+    async def test_huawei_estimate_caps_current_and_arms_only_after_readback(self):
+        c = self.configure_huawei_ac()
+        states = c.hass.states
+        first = await c._async_update_data()
+        self.assertEqual("HUAWEI_AC_CHARGE", first["mode"])
+        self.assertEqual(2500, first["huawei_ac_power_w"])
+        self.assertEqual(2400, first["huawei_ac_surplus_w"])
+        self.assertEqual(25, first["huawei_ac_target_current_a"])
+        self.assertIn("szacunkowe", first["huawei_ac_reason"])
+        self.assertIsNone(first["huawei_ac_import_w"])
+        self.assertIsNone(first["huawei_ac_export_w"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+        self.assertEqual("Allow Grid", states.get("select.ss_prog3_charge").state)
+        self.assertEqual("25.0", states.get("number.inverter_battery_max_charging_current").state)
+        await c._async_update_data()
+        self.assertEqual("on", states.get("switch.ss_grid_charge_enabled").state)
+        states.set("sensor.inwerter_moc_czynna", 800, {"unit_of_measurement": "W"})
+        lower = await c._async_update_data()
+        self.assertEqual(12, lower["huawei_ac_target_current_a"])
+        self.assertEqual("12.0", states.get("number.inverter_battery_max_charging_current").state)
+        states.set("sensor.inwerter_moc_czynna", 100, {"unit_of_measurement": "W"})
+        stopped = await c._async_update_data()
+        self.assertNotEqual("HUAWEI_AC_CHARGE", stopped["mode"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+        self.assertEqual("12.0", states.get("number.inverter_battery_max_charging_current").state)
+        await c._async_update_data()
+        self.assertEqual("80.0", states.get("number.inverter_battery_max_charging_current").state)
+
+    async def test_huawei_confirmed_meter_limits_import_and_fast_reduction(self):
+        c = self.configure_huawei_ac(metered=True)
+        states = c.hass.states
+        states.set("sensor.test_grid_power", -1000, {"unit_of_measurement": "W"})
+        first = await c._async_update_data()
+        self.assertEqual(17, first["huawei_ac_target_current_a"])
+        self.assertEqual(1000, first["huawei_ac_export_w"])
+        await c._async_update_data()
+        self.assertEqual("on", states.get("switch.ss_grid_charge_enabled").state)
+        c.hass.data[DOMAIN][c.entry.entry_id]["deye_min_command_interval_seconds"] = 120
+        Clock.set(Clock.now() + timedelta(seconds=30))
+        states.set("sensor.test_battery_power", -850, {"unit_of_measurement": "W"})
+        states.set("sensor.test_grid_power", 450, {"unit_of_measurement": "W"})
+        lower = await c._async_update_data()
+        self.assertEqual(450, lower["huawei_ac_import_w"])
+        self.assertEqual(8, lower["huawei_ac_target_current_a"])
+        self.assertEqual("8.0", states.get("number.inverter_battery_max_charging_current").state)
+        states.set("sensor.test_battery_power", -350, {"unit_of_measurement": "W"})
+        states.set("sensor.test_grid_power", 480, {"unit_of_measurement": "W"})
+        stop = await c._async_update_data()
+        self.assertEqual(0, stop["huawei_ac_target_current_a"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+
+    async def test_huawei_does_not_infer_verified_meter_even_when_reading_exists(self):
+        c = self.configure_huawei_ac(dry_run=True)
+        c.hass.states.set("sensor.test_grid_power", -3800, {"unit_of_measurement": "W"})
+        result = await c._async_update_data()
+        self.assertEqual("DRY-RUN", result["huawei_ac_status"])
+        self.assertEqual([], c.hass.services.calls)
+        self.assertIsNone(result["huawei_ac_import_w"])
+        self.assertIsNone(result["huawei_ac_export_w"])
+        self.assertIn("SZACUNKOWY", result["huawei_ac_meter_status"])
+
+    async def test_huawei_stale_confirmed_grid_measurement_does_not_fall_back_to_estimate(self):
+        c = self.configure_huawei_ac(metered=True)
+        Clock.set(Clock.now() + timedelta(seconds=121))
+        result = await c._async_update_data()
+        self.assertIn("nieaktualny", result["huawei_ac_reason"])
+        self.assertIsNone(result["huawei_ac_import_w"])
+        self.assertNotEqual("HUAWEI_AC_CHARGE", result["mode"])
+
+    async def test_huawei_missing_required_base_grid_sensor_preserves_safe_mode(self):
+        c = self.configure_huawei_ac()
+        c.hass.states.values.pop("sensor.test_grid_power")
+        result = await c._async_update_data()
+        self.assertEqual("SAFE_MODE", result["mode"])
+        self.assertEqual(0, result["huawei_ac_target_current_a"])
+        self.assertIsNone(result["huawei_ac_import_w"])
+        self.assertIsNone(result["huawei_ac_export_w"])
+        self.assertEqual("off", c.hass.states.get("switch.ss_grid_charge_enabled").state)
+
+    async def test_huawei_yields_to_full_battery_low_soc_offgrid_and_voltage_protection(self):
+        for changed, expected_mode in (
+            ({"test_soc": 100}, None),
+            ({"test_soc": 15}, "CHEAP_CHARGE"),
+            ({"test_soc": 8}, "EMERGENCY_RESERVE"),
+            ({"test_battery_voltage": 59}, "BATTERY_VOLTAGE_HIGH"),
+            ({"test_battery_voltage": 42}, "BATTERY_VOLTAGE_LOW"),
+            ({"grid": "off"}, "OFF_GRID"),
+        ):
+            with self.subTest(changed=changed):
+                c = self.configure_huawei_ac()
+                for key, value in changed.items():
+                    if key == "grid":
+                        c.hass.states.set("binary_sensor.test_grid", value)
+                    else:
+                        c.hass.states.set(f"sensor.{key}", value)
+                result = await c._async_update_data()
+                self.assertEqual(0.0, result["huawei_ac_target_current_a"])
+                self.assertNotEqual("HUAWEI_AC_CHARGE", result["mode"])
+                if expected_mode:
+                    self.assertEqual(expected_mode, result["mode"])
+                if expected_mode in (None, "OFF_GRID", "BATTERY_VOLTAGE_HIGH"):
+                    self.assertEqual("off", c.hass.states.get("switch.ss_grid_charge_enabled").state)
+
+    async def test_huawei_yields_to_cheap_and_monthly_charge_even_when_already_active(self):
+        c = self.configure_huawei_ac()
+        await c._async_update_data()
+        await c._async_update_data()
+        self.assertEqual("on", c.hass.states.get("switch.ss_grid_charge_enabled").state)
+        c.hass.states.set(BUY, 0.20, {"today_prices": rows(Clock.now(), [0.20])})
+        cheap = await c._async_update_data()
+        self.assertEqual("CHEAP_CHARGE", cheap["mode"])
+        self.assertIn("CHEAP_CHARGE", cheap["huawei_ac_reason"])
+        self.assertEqual("80.0", c.hass.states.get("number.inverter_battery_max_charging_current").state)
+        c.hass.data[DOMAIN][c.entry.entry_id]["monthly_full_charge"] = True
+        c.hass.states.set(BUY, 0.15, {"today_prices": rows(Clock.now(), [0.15] + [1.50] * 18)})
+        monthly = await c._async_update_data()
+        self.assertEqual("MONTHLY_FULL_CHARGE", monthly["mode"])
+        self.assertEqual(100, monthly["inverter_tou_target_soc"])
+        self.assertEqual(0.0, monthly["huawei_ac_target_current_a"])
+
+    async def test_huawei_requires_valid_tou_and_never_rounds_up_to_deye_minimum(self):
+        c = self.configure_huawei_ac()
+        states = c.hass.states
+        states.set("number.inverter_battery_max_charging_current", 10, {"min": 10, "max": 80, "step": 1})
+        states.set("sensor.inwerter_moc_czynna", 200, {"unit_of_measurement": "W"})
+        result = await c._async_update_data()
+        self.assertIn("najniższy", result["huawei_ac_reason"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+        states.set("sensor.inwerter_moc_czynna", 2500, {"unit_of_measurement": "W"})
+        states.set("select.ss_prog3_charge", "unavailable")
+        result = await c._async_update_data()
+        self.assertIn(" Time of Use", result["huawei_ac_reason"])
+        self.assertEqual("off", states.get("switch.ss_grid_charge_enabled").state)
+
+    async def test_huawei_stops_when_its_reading_disappears_even_during_command_cooldown(self):
+        c = self.configure_huawei_ac()
+        await c._async_update_data()
+        await c._async_update_data()
+        self.assertEqual("on", c.hass.states.get("switch.ss_grid_charge_enabled").state)
+        c.hass.data[DOMAIN][c.entry.entry_id]["deye_min_command_interval_seconds"] = 120
+        Clock.set(Clock.now() + timedelta(seconds=30))
+        c.hass.states.set("sensor.inwerter_moc_czynna", "unavailable")
+        result = await c._async_update_data()
+        self.assertEqual("off", c.hass.states.get("switch.ss_grid_charge_enabled").state)
+        self.assertEqual("25.0", c.hass.states.get("number.inverter_battery_max_charging_current").state)
+        self.assertEqual(0, result["huawei_ac_target_current_a"])
+
     def test_battery_low_voltage_lock_has_recovery_hysteresis(self):
         coordinator = self.make_coordinator(datetime(2026, 11, 26, 2, 0, tzinfo=WARSAW))
         coordinator.entry.options[CONF_BATTERY_VOLTAGE_SENSOR] = "sensor.test_battery_voltage"

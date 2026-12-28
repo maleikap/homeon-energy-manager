@@ -49,6 +49,16 @@ Dom i bezpieczeństwo magazynu zawsze mają pierwszeństwo przed handlem energi�
 
 ## Integracje zalecane do pełnej funkcjonalności
 
+### Huawei po AC i magazyn Deye
+
+W opcjach HomeOn włącz **Ładowanie Deye z nadwyżki Huawei po AC**. Wybierz surową moc czynną Huawei (np. `sensor.inwerter_moc_czynna`), zostaw **100 W** rezerwy dla garażu albo ustaw własną i wpisz bezpieczny prąd **po stronie baterii** według limitów Deye oraz BMS. Domyślne **0 A** wstrzymuje tryb. Nie podawaj encji obliczonej nadwyżki — HomeOn sam odlicza rezerwę. Dotychczasową encję PV Deye pozostaw osobno.
+
+Tryb wymaga `sun.sun`, potwierdzonej obecności sieci, świeżego odczytu napięcia całego magazynu oraz działających encji Deye: Grid Charge, maksymalnego prądu ładowania, trybu pracy i aktywnego programu Time of Use (opcja Grid/No Grid i docelowy SOC). Najpierw sprawdź **dry-run**. Ładowanie zostaje włączone dopiero po odczytaniu wymaganych nastaw w Home Assistant. Nastawy wysyła wyłącznie sterownik HomeOn; druga automatyzacja HA nie powinna jednocześnie zmieniać Grid Charge, Time of Use ani prądu Deye.
+
+Opcję **Pomiar mocy na przyłączu obejmuje także Huawei** zaznacz dopiero po porównaniu odczytów: przy podobnym obciążeniu wzrost produkcji Huawei powinien zmniejszać import albo zwiększać eksport w encji mocy sieci. Sprawdź również znak importu/eksportu. Pstryk jest źródłem cen, nie chwilowej mocy. Bez potwierdzonego pomiaru HomeOn użyje szacunku (produkcja Huawei minus rezerwa); **import z sieci jest możliwy**. Przy utracie potwierdzonego pomiaru tryb wstrzyma ładowanie zamiast przełączyć się na szacunek. Nawet przy pomiarze chwilowy import może wystąpić między odczytami.
+
+Encje diagnostyczne **Huawei AC** pokazują moc, nadwyżkę, zadany limit prądu, import i eksport (tylko z potwierdzonego pomiaru) oraz powód wstrzymania. Wieczorem produkcja Huawei wynosi w planie 0 W. W dzień brak aktualnego odczytu zatrzymuje ten tryb. Zaplanowane tanie zakupy, miesięczny cykl i zabezpieczenia nadal mają pierwszeństwo. Przed wyłączeniem całego sterowania HomeOn lub przejściem na dry-run, podczas aktywnego ładowania wyłącz najpierw sam tryb Huawei i potwierdź wyłączenie Grid Charge w Deye (o ile inny plan nie wymaga ładowania).
+
 ### Pstryk AIO
 
 Pstryk AIO jest domyślnym i automatycznie wykrywanym źródłem cen. Manager korzysta bezpośrednio z encji:

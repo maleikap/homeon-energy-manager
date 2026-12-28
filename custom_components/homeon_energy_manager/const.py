@@ -14,6 +14,15 @@ CONF_PV_FORECAST_TOMORROW_SENSOR = "pv_forecast_tomorrow_sensor"
 CONF_INSTALLATION_TYPE = "installation_type"
 CONF_PV_INSTALLED_KWP = "pv_installed_kwp"
 
+CONF_HUAWEI_AC_ENABLED = "huawei_ac_enabled"
+CONF_HUAWEI_AC_POWER_SENSOR = "huawei_ac_power_sensor"
+CONF_HUAWEI_AC_GARAGE_RESERVE_W = "huawei_ac_garage_reserve_w"
+CONF_HUAWEI_AC_MAX_CURRENT_A = "huawei_ac_max_current_a"
+CONF_HUAWEI_AC_GRID_METER_CONFIRMED = "huawei_ac_grid_meter_confirmed"
+DEFAULT_HUAWEI_AC_POWER_SENSOR = "sensor.inwerter_moc_czynna"
+DEFAULT_HUAWEI_AC_GARAGE_RESERVE_W = 100.0
+HUAWEI_AC_CHARGE = "HUAWEI_AC_CHARGE"
+
 INSTALLATION_TYPE_CT = "ct"
 INSTALLATION_TYPE_LOAD = "load"
 DEFAULT_INSTALLATION_TYPE = INSTALLATION_TYPE_CT

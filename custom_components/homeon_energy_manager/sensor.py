@@ -89,6 +89,14 @@ SENSORS = [
     ("off_grid", "OFF-GRID", None, "mdi:transmission-tower-off"),
     ("grid_import_w", "Import z sieci", UnitOfPower.WATT, "mdi:transmission-tower-import"),
     ("grid_export_w", "Eksport do sieci", UnitOfPower.WATT, "mdi:transmission-tower-export"),
+    ("huawei_ac_power_w", "Huawei AC — moc produkcji", UnitOfPower.WATT, "mdi:solar-power"),
+    ("huawei_ac_surplus_w", "Huawei AC — szacowana nadwyżka", UnitOfPower.WATT, "mdi:solar-power"),
+    ("huawei_ac_target_current_a", "Huawei AC — zadany limit prądu", "A", "mdi:current-dc"),
+    ("huawei_ac_import_w", "Huawei AC — zmierzony import przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-import"),
+    ("huawei_ac_export_w", "Huawei AC — zmierzony eksport przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-export"),
+    ("huawei_ac_meter_status", "Huawei AC — wiarygodność pomiaru sieci", None, "mdi:meter-electric"),
+    ("huawei_ac_status", "Huawei AC — status", None, "mdi:battery-clock"),
+    ("huawei_ac_reason", "Huawei AC — decyzja lub powód wstrzymania", None, "mdi:text-box-check"),
     ("deye_self_power", "Pobór własny falownika", UnitOfPower.WATT, "mdi:power-plug"),
 
     # Ceny i prognoza
@@ -379,7 +387,7 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.63",
+            "sw_version": "1.2.64",
         }
 
     @property

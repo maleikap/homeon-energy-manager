@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 from .grid_shift import GridShiftHour, plan_grid_shift
+from .huawei_ac import AC_TO_BATTERY, huawei_charge_budget_w, huawei_charge_current_a
 from .learning import monthly_full_charge_state, update_learning
 from .planner import build_planner_data
 
@@ -23,6 +24,14 @@ from .const import (
     CONF_LOAD_POWER_SENSOR,
     CONF_GRID_POWER_SENSOR,
     CONF_GRID_CONNECTION_SENSOR,
+    CONF_HUAWEI_AC_ENABLED,
+    CONF_HUAWEI_AC_POWER_SENSOR,
+    CONF_HUAWEI_AC_GARAGE_RESERVE_W,
+    CONF_HUAWEI_AC_MAX_CURRENT_A,
+    CONF_HUAWEI_AC_GRID_METER_CONFIRMED,
+    DEFAULT_HUAWEI_AC_POWER_SENSOR,
+    DEFAULT_HUAWEI_AC_GARAGE_RESERVE_W,
+    HUAWEI_AC_CHARGE,
     CONF_BUY_PRICE_SENSOR,
     CONF_SELL_PRICE_SENSOR,
     CONF_PV_FORECAST_TODAY_SENSOR,
@@ -114,6 +123,136 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
     def _conf_value(self, key: str, default: Any = None) -> Any:
         return self.entry.options.get(key, self.entry.data.get(key, default))
+
+    def _huawei_ac_sessions(self) -> dict[str, bool]:
+        # Keep ownership across a configuration reload in the same HA session.
+        return self.hass.data.setdefault(f"{DOMAIN}_huawei_ac_sessions", {})
+
+    def _fresh_state(self, entity_id: str, max_age_s: float):
+        state = self.hass.states.get(entity_id)
+        if state is None or str(state.state).strip().lower() in {"", "unknown", "unavailable", "none"}:
+            return None
+        reported = getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
+        if reported is None or not 0 <= dt_util.now().timestamp() - reported.timestamp() <= max_age_s:
+            return None
+        return state
+
+    def _fresh_power_w(self, entity_id: str, max_age_s: float) -> float | None:
+        state = self._fresh_state(entity_id, max_age_s)
+        if state is None:
+            return None
+        unit = str(state.attributes.get("unit_of_measurement", "")).strip().lower()
+        multiplier = {"w": 1.0, "kw": 1000.0, "mw": 1_000_000.0}.get(unit)
+        value = self._as_float(state.state, None)
+        return value * multiplier if multiplier is not None and value is not None and math.isfinite(value) else None
+
+    def _huawei_ac_plan(
+        self, *, grid_connected: bool | None, battery_voltage: dict[str, Any],
+        soc: float, min_soc: float, charge_target_soc: float, normal_mode: str,
+    ) -> dict[str, Any]:
+        enabled = self._conf_bool(CONF_HUAWEI_AC_ENABLED, False)
+        result = {
+            "huawei_ac_enabled": enabled,
+            "huawei_ac_status": "WYŁĄCZONE",
+            "huawei_ac_reason": "Ładowanie AC Huawei jest wyłączone w ustawieniach",
+            "huawei_ac_meter_status": "NIEPOTWIERDZONY — TRYB SZACUNKOWY",
+            "huawei_ac_power_w": None,
+            "huawei_ac_surplus_w": None,
+            "huawei_ac_target_current_a": 0.0,
+            "huawei_ac_import_w": None,
+            "huawei_ac_export_w": None,
+        }
+        if not enabled:
+            return result
+
+        huawei_entity = str(self._conf_value(CONF_HUAWEI_AC_POWER_SENSOR) or DEFAULT_HUAWEI_AC_POWER_SENSOR)
+        grid_entity = str(self._conf_value(CONF_GRID_POWER_SENSOR) or "")
+        verified_meter = self._conf_bool(CONF_HUAWEI_AC_GRID_METER_CONFIRMED, False)
+        measured_grid_w = self._fresh_power_w(grid_entity, 120) if verified_meter and grid_entity != huawei_entity else None
+        if measured_grid_w is not None and not self._conf_bool(CONF_GRID_IMPORT_POSITIVE, True):
+            measured_grid_w = -measured_grid_w
+        if verified_meter:
+            result["huawei_ac_meter_status"] = (
+                "POMIAR PRZYŁĄCZA" if measured_grid_w is not None else "POTWIERDZONY POMIAR NIEDOSTĘPNY"
+            )
+        if measured_grid_w is not None and grid_connected is True:
+            result["huawei_ac_import_w"] = round(max(0.0, measured_grid_w), 1)
+            result["huawei_ac_export_w"] = round(max(0.0, -measured_grid_w), 1)
+
+        sun = self.hass.states.get("sun.sun")
+        daylight = str(sun.state) if sun is not None else ""
+        huawei_w = 0.0 if daylight == "below_horizon" else self._fresh_power_w(huawei_entity, 300)
+        reserve_w = self._conf_float(CONF_HUAWEI_AC_GARAGE_RESERVE_W, DEFAULT_HUAWEI_AC_GARAGE_RESERVE_W)
+        reserve_w = max(0.0, reserve_w) if math.isfinite(reserve_w) else DEFAULT_HUAWEI_AC_GARAGE_RESERVE_W
+        if huawei_w is not None:
+            huawei_w = max(0.0, huawei_w)
+            result["huawei_ac_power_w"] = round(huawei_w, 1)
+            result["huawei_ac_surplus_w"] = round(max(0.0, huawei_w - reserve_w), 1)
+
+        result["huawei_ac_status"] = "WSTRZYMANE"
+        # Preserve the priority of existing schedules and protections. If the
+        # same raw Huawei entity was selected as PV, it is not native Deye PV.
+        pv_entity = str(self._conf_value(CONF_PV_POWER_SENSOR) or "")
+        compatible_mode = normal_mode in {"NORMAL", "EXPENSIVE_SELF_USE", "PV_REALITY_HOLD"} or (
+            normal_mode == "PV_CHARGE" and pv_entity == huawei_entity
+        )
+        limit_a = min(self._conf_float(CONF_HUAWEI_AC_MAX_CURRENT_A, 0.0),
+                      self._runtime_float("inverter_charge_current_a", HOMEON_CHARGE_CURRENT_A))
+        target_soc = min(95, math.floor(charge_target_soc)) if math.isfinite(charge_target_soc) else 0
+        full_lock = bool(getattr(self, "_homeon_full_soc_charge_lock", False)) and soc > 90.0
+        voltage_v = self._as_float(battery_voltage.get("voltage"), 0.0) or 0.0
+        voltage_entity = str(battery_voltage.get("entity") or "")
+        if daylight == "below_horizon":
+            result["huawei_ac_reason"] = "Noc — produkcja Huawei 0 W"
+        elif daylight != "above_horizon":
+            result["huawei_ac_reason"] = "Brak stanu sun.sun — nie potwierdzono dnia"
+        elif huawei_w is None:
+            result["huawei_ac_reason"] = "Brak świeżego odczytu mocy Huawei w dzień"
+        elif grid_connected is not True:
+            result["huawei_ac_reason"] = "Brak potwierdzenia połączenia Deye z siecią"
+        elif verified_meter and measured_grid_w is None:
+            result["huawei_ac_reason"] = "Potwierdzony pomiar sieci jest niedostępny lub nieaktualny"
+        elif not math.isfinite(soc) or min_soc + 1.0 >= soc:
+            result["huawei_ac_reason"] = "Pierwszeństwo ma ochrona minimalnego SOC"
+        elif soc + 1.0 >= target_soc or full_lock:
+            result["huawei_ac_reason"] = "Cel SOC osiągnięty lub magazyn pełny"
+        elif not compatible_mode:
+            result["huawei_ac_reason"] = f"Pierwszeństwo ma tryb {normal_mode}"
+        elif not battery_voltage.get("available") or battery_voltage.get("high_lock") or battery_voltage.get("low_lock") or not math.isfinite(voltage_v) or voltage_v <= 0.0 or self._fresh_state(voltage_entity, 300) is None:
+            result["huawei_ac_reason"] = "Brak świeżego, bezpiecznego odczytu napięcia baterii"
+        elif not math.isfinite(limit_a) or limit_a <= 0.0:
+            result["huawei_ac_reason"] = "Ustaw dodatni, bezpieczny limit prądu AC Huawei"
+        else:
+            grid_switch = str(self._conf_value(CONF_INVERTER_GRID_CHARGING_SWITCH) or INVERTER_GRID_CHARGING)
+            state = self.hass.states.get(grid_switch)
+            if state is None:
+                state = self.hass.states.get("switch.ss_grid_charge_enabled")
+            active_ac_w = 0.0
+            if measured_grid_w is not None and state is not None and state.state == "on" and self._huawei_ac_sessions().get(self.entry.entry_id):
+                battery_w = self._fresh_power_w(str(self._conf_value(CONF_BATTERY_POWER_SENSOR) or ""), 120)
+                native_pv_w = 0.0 if pv_entity == huawei_entity else self._fresh_power_w(pv_entity, 120)
+                if battery_w is not None and native_pv_w is not None:
+                    charge_w = -battery_w if self._conf_bool(CONF_BATTERY_DISCHARGE_POSITIVE, True) else battery_w
+                    active_ac_w = max(0.0, charge_w - max(0.0, native_pv_w)) / AC_TO_BATTERY
+            budget_w = huawei_charge_budget_w(
+                max(0.0, huawei_w - reserve_w), grid_import_signed_w=measured_grid_w,
+                active_charge_ac_w=active_ac_w,
+            )
+            result["huawei_ac_reason"] = "Za mała nadwyżka Huawei lub brak zapasu na przyłączu"
+            if budget_w > 0.0:
+                result.update({
+                    "huawei_ac_status": "PLAN",
+                    "huawei_ac_reason": (
+                        "Ładowanie z nadwyżki Huawei z korektą z pomiaru przyłącza"
+                        if measured_grid_w is not None else
+                        "Ładowanie szacunkowe z Huawei — możliwy import z sieci"
+                    ),
+                    "huawei_ac_budget_w": budget_w,
+                    "huawei_ac_voltage_v": voltage_v,
+                    "huawei_ac_current_cap_a": limit_a,
+                    "huawei_ac_target_soc": target_soc,
+                })
+        return result
 
     def _grid_connection_state(self) -> tuple[bool | None, str, str]:
         """Read an optional grid-presence entity without guessing from grid power.
@@ -2342,6 +2481,9 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             data["inverter_control_action"] = "Sterowanie falownikiem wyłączone"
             data["inverter_control_last_result"] = "OFF"
             data["inverter_control_last_run"] = dt_util.now().strftime("%Y-%m-%d %H:%M:%S")
+            if mode == HUAWEI_AC_CHARGE:
+                data["huawei_ac_status"] = "WSTRZYMANE"
+                data["huawei_ac_reason"] = "Sterowanie falownikiem jest wyłączone"
             return data
 
         desired: list[tuple[str, str, Any]] = []
@@ -2387,6 +2529,77 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 else None
             )
             return grid_option, no_grid_option
+
+        huawei_sessions = self._huawei_ac_sessions()
+        huawei_owner = bool(huawei_sessions.get(self.entry.entry_id))
+        grid_switch_state = self.hass.states.get(inverter_grid_charging)
+        grid_switch_readback = str(grid_switch_state.state) if grid_switch_state is not None else ""
+        huawei_stage = False
+        huawei_reduction = False
+        if mode == HUAWEI_AC_CHARGE:
+            charge_state = self.hass.states.get(inverter_max_charge_current)
+            charging_state = self.hass.states.get(active_tou_charging_entity)
+            grid_option, no_grid_option = _tou_charge_options(active_tou_charging_entity)
+            work_options = inverter_work_mode_state.attributes.get("options", ()) if inverter_work_mode_state is not None else ()
+            current_a = self._as_float(charge_state.state, None) if charge_state is not None else None
+            minimum_a = self._as_float(charge_state.attributes.get("min"), None) if charge_state is not None else None
+            maximum_a = self._as_float(charge_state.attributes.get("max"), None) if charge_state is not None else None
+            step_a = self._as_float(charge_state.attributes.get("step"), None) if charge_state is not None else None
+            target_soc = float(data["huawei_ac_target_soc"])
+            soc_min = self._as_float(active_tou_soc_state.attributes.get("min", 0), None) if active_tou_soc_state is not None else None
+            soc_max = self._as_float(active_tou_soc_state.attributes.get("max", 100), None) if active_tou_soc_state is not None else None
+            soc_step = self._as_float(active_tou_soc_state.attributes.get("step", 1), None) if active_tou_soc_state is not None else None
+            huawei_failure = "Brak gotowych encji Deye: Grid Charge, limit prądu lub kompletny aktywny program Time of Use"
+            target_current_a = 0.0
+            if (
+                grid_switch_readback in {"on", "off"}
+                and tou_active_slot is not None and charging_state is not None
+                and charging_state.state in charging_state.attributes.get("options", ())
+                and grid_option and no_grid_option
+                and active_tou_soc is not None and math.isfinite(active_tou_soc)
+                and all(v is not None and math.isfinite(v) for v in (soc_min, soc_max, soc_step))
+                and soc_step > 0 and soc_min <= target_soc <= soc_max
+                and math.isclose((target_soc - soc_min) / soc_step, round((target_soc - soc_min) / soc_step), abs_tol=1e-6)
+                and all(v is not None and math.isfinite(v) for v in (current_a, minimum_a, maximum_a, step_a))
+                and 0 <= minimum_a < maximum_a and step_a > 0
+                and inverter_work_mode_pv_charge_option.lower() in [str(opt).lower() for opt in work_options]
+                and (not tou_use_timer_entity or data["inverter_tou_use_timer_state"] in {"on", "off"})
+                and not (full_soc_charge_lock or battery_voltage_high_lock or battery_voltage_low_lock)
+            ):
+                target_current_a = huawei_charge_current_a(
+                    data["huawei_ac_budget_w"], data["huawei_ac_voltage_v"],
+                    min(maximum_a, data["huawei_ac_current_cap_a"]),
+                    minimum_a=minimum_a, step_a=step_a,
+                )
+                huawei_failure = "Nadwyżka jest mniejsza niż najniższy obsługiwany prąd Deye"
+            if target_current_a <= 0.0:
+                mode = data["huawei_ac_fallback_mode"]
+                data["mode"] = mode
+                data["reason"] = data["huawei_ac_fallback_reason"]
+                data["huawei_ac_status"] = "WSTRZYMANE"
+                data["huawei_ac_reason"] = huawei_failure
+                executor_mode = mode
+            else:
+                data["huawei_ac_target_current_a"] = target_current_a
+                other_settings_confirmed = (
+                    inverter_work_mode_current.lower() == inverter_work_mode_pv_charge_option.lower()
+                    and charging_state.state == grid_option
+                    and active_tou_soc == target_soc
+                    and (not tou_use_timer_entity or data["inverter_tou_use_timer_state"] == "on")
+                )
+                already_armed = huawei_owner and grid_switch_readback == "on"
+                huawei_reduction = already_armed and target_current_a < current_a
+                huawei_stage = not other_settings_confirmed or (
+                    not already_armed and not math.isclose(current_a, target_current_a, abs_tol=1e-6)
+                )
+                if dry_run:
+                    data["huawei_ac_status"] = "DRY-RUN"
+                elif huawei_stage:
+                    data["huawei_ac_status"] = "UZBRAJANIE — OCZEKUJĘ NA NASTAWY DEYE"
+                elif grid_switch_readback == "on":
+                    data["huawei_ac_status"] = "AKTYWNE"
+                else:
+                    data["huawei_ac_status"] = "OCZEKUJĘ NA WŁĄCZENIE DEYE"
 
         def add_tou_commands(*, grid_charge: bool, target_soc: float, reason: str) -> None:
             """Synchronize the active Deye TOU slot with every HomeOn decision."""
@@ -2657,6 +2870,14 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 sw(inverter_export_surplus, False)
                 num(inverter_max_charge_current, inverter_charge_current_a)
 
+        elif mode == HUAWEI_AC_CHARGE:
+            action = data["huawei_ac_reason"]
+            data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
+            sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
+            sw(inverter_grid_charging, not huawei_stage)
+            sw(inverter_export_surplus, sell_solar_allowed)
+            num(inverter_max_charge_current, data["huawei_ac_target_current_a"])
+
         elif mode == "PV_CHARGE":
             action = "Ładowanie z PV — Zero Export To CT; Deye ładuje magazyn i sprzedaje nadwyżkę przy dodatniej cenie"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
@@ -2709,6 +2930,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                         "PROFIT_RECHARGE",
                         "NEGATIVE_IMPORT",
                         "EMERGENCY_RESERVE",
+                        HUAWEI_AC_CHARGE,
                     }
                     and not full_soc_charge_lock
                 )
@@ -2717,7 +2939,10 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             )
         )
         if tou_grid_charge:
-            if executor_mode == "MONTHLY_FULL_CHARGE":
+            if executor_mode == HUAWEI_AC_CHARGE:
+                tou_target_soc = data["huawei_ac_target_soc"]
+                tou_reason = "Ładowanie AC Huawei — prąd ograniczony dostępną nadwyżką"
+            elif executor_mode == "MONTHLY_FULL_CHARGE":
                 tou_target_soc = 100.0
                 tou_reason = "miesięczne ładowanie magazynu do 100%"
             elif executor_mode == "BATTERY_VOLTAGE_LOW":
@@ -2783,6 +3008,24 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             tou_reason = "rozładowanie do minimalnego SOC falownika"
         add_tou_commands(grid_charge=tou_grid_charge, target_soc=tou_target_soc, reason=tou_reason)
 
+        # While turning AC off, do not restore a bigger shared current until
+        # the grid permission has been read back as off. The check also covers
+        # restart during AC charging when the opt-in is still set.
+        huawei_wants_stop = not tou_grid_charge and (
+            huawei_owner or (data.get("huawei_ac_enabled") and grid_switch_readback == "on")
+        )
+        huawei_stop_pending = huawei_wants_stop and grid_switch_readback != "off"
+        if huawei_stop_pending:
+            sw(inverter_grid_charging, False)
+            if not battery_voltage_high_lock and not full_soc_charge_lock:
+                desired = [cmd for cmd in desired if cmd[1] != inverter_max_charge_current or cmd[2] <= 0.0]
+                # If Deye will not confirm the permission switch, 0 A is a
+                # second way to stop the charge whenever the register accepts it.
+                if huawei_owner and grid_switch_readback not in {"on", "off"}:
+                    num(inverter_max_charge_current, 0.0)
+        elif huawei_owner and not tou_grid_charge and executor_mode in {"EXPENSIVE_SELF_USE", "PV_REALITY_HOLD"}:
+            num(inverter_max_charge_current, inverter_charge_current_a)
+
         # Deye accepts only a limited number of changes in one control cycle.
         # Put the commands which actually enable charging or household
         # self-use first. Previously the active TOU SOC was normally seventh,
@@ -2799,6 +3042,13 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 and entity_id == active_tou_soc_entity
             )
 
+            if huawei_stop_pending and entity_id == inverter_grid_charging:
+                return -5
+            if executor_mode == HUAWEI_AC_CHARGE:
+                if entity_id == inverter_grid_charging:
+                    return -5 if huawei_stage else 10
+                if entity_id == inverter_max_charge_current:
+                    return -4
             if entity_id in {inverter_work_mode_select, tou_use_timer_entity}:
                 return 0
             if executor_mode == "OFF_GRID":
@@ -2935,18 +3185,21 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             except Exception:
                 return str(value)
 
-        def _same_state(domain: str, current: str, value: Any) -> bool:
+        def _same_state(domain: str, current: str, value: Any, entity_id: str) -> bool:
             if current == "BRAK_ENCJI":
                 return False
             if domain == "switch":
                 wanted = bool(value)
+                if entity_id == inverter_grid_charging and (huawei_stop_pending or executor_mode == HUAWEI_AC_CHARGE):
+                    return str(current).lower() == ("on" if wanted else "off")
                 current_bool = str(current).lower() in ("on", "true", "1")
                 return current_bool == wanted
             if domain == "select":
                 return str(current).strip().lower() == str(value).strip().lower()
             if domain == "number":
                 try:
-                    return abs(float(str(current).replace(",", ".")) - float(value)) <= 0.05
+                    tolerance = 1e-6 if executor_mode == HUAWEI_AC_CHARGE else 0.05
+                    return abs(float(str(current).replace(",", ".")) - float(value)) <= tolerance
                 except Exception:
                     return False
             return False
@@ -2956,7 +3209,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             current = _current_state(entity_id)
             target = _target_state(domain, value)
             target_display = _display_target(domain, value)
-            same = _same_state(domain, current, value)
+            same = _same_state(domain, current, value, entity_id)
 
             preview.append(entity_id + ": " + target_display)
             current_preview.append(entity_id + "=" + current)
@@ -3046,6 +3299,11 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             data["inverter_control_last_run"] = dt_util.now().strftime("%Y-%m-%d %H:%M:%S")
             return data
 
+        if executor_mode == HUAWEI_AC_CHARGE and not huawei_stage:
+            huawei_sessions[self.entry.entry_id] = True
+        elif executor_mode != HUAWEI_AC_CHARGE and (tou_grid_charge or grid_switch_readback == "off"):
+            huawei_sessions.pop(self.entry.entry_id, None)
+
         if not changed_commands:
             data["inverter_control_last_result"] = "Bez zmian — Deye ma już wszystkie wymagane nastawy"
             data["inverter_control_last_run"] = dt_util.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3062,6 +3320,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             last_ts
             and elapsed_since_last_send < deye_min_command_interval_seconds
             and (control_hash == last_hash or last_executor_mode == executor_mode)
+            and not (huawei_stop_pending or huawei_reduction or (executor_mode == HUAWEI_AC_CHARGE and huawei_stage and grid_switch_readback == "on"))
         ):
             data["deye_driver_safety_status"] = "WAITING_MIN_INTERVAL"
             data["deye_driver_block_reason"] = (
@@ -3093,8 +3352,24 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         for domain, entity_id, value in commands_to_send:
             if domain == "switch":
                 await self._async_set_switch(entity_id, bool(value), actions)
+                if (
+                    entity_id == inverter_grid_charging and not value
+                    and (huawei_stop_pending or executor_mode == HUAWEI_AC_CHARGE)
+                    and any(error in actions[-1] for error in ("BŁĄD", "brak encji"))
+                ):
+                    current_state = self.hass.states.get(inverter_max_charge_current)
+                    current_minimum = self._as_float(current_state.attributes.get("min"), None) if current_state is not None else None
+                    if current_minimum == 0.0:
+                        await self._async_set_number(inverter_max_charge_current, 0.0, actions)
+                    break
             elif domain == "number":
                 await self._async_set_number(entity_id, float(value), actions)
+                if executor_mode == HUAWEI_AC_CHARGE and entity_id == inverter_max_charge_current and any(
+                    error in actions[-1] for error in ("BŁĄD", "brak encji")
+                ):
+                    if grid_switch_readback == "on":
+                        await self._async_set_switch(inverter_grid_charging, False, actions)
+                    break
             elif domain == "select":
                 await self._async_set_select(entity_id, str(value), actions)
 
@@ -3109,6 +3384,9 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             data["deye_driver_block_reason"] = "Co najmniej jedna komenda Deye nie została wykonana"
             data["deye_command_confirmation"] = "NOT_APPLIED"
             data["deye_command_confirmation_reason"] = data["deye_driver_block_reason"]
+            if executor_mode == HUAWEI_AC_CHARGE or huawei_stop_pending:
+                data["huawei_ac_status"] = "BŁĄD NASTAW DEYE"
+                data["huawei_ac_reason"] = "Deye nie wykonał co najmniej jednej komendy; sprawdź stan Grid Charge i prądu"
         elif deferred_commands:
             self._homeon_last_control_ts = now_ts
             self._homeon_last_executor_mode = executor_mode
@@ -4194,6 +4472,15 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             mode = "NORMAL"
             reason = "Normalna praca systemu"
 
+        huawei_ac = self._huawei_ac_plan(
+            grid_connected=grid_connected, battery_voltage=battery_voltage,
+            soc=soc, min_soc=min_soc, charge_target_soc=charge_target_soc, normal_mode=mode,
+        )
+        if huawei_ac["huawei_ac_status"] == "PLAN":
+            huawei_ac["huawei_ac_fallback_mode"] = mode
+            huawei_ac["huawei_ac_fallback_reason"] = reason
+            mode = HUAWEI_AC_CHARGE
+            reason = huawei_ac["huawei_ac_reason"]
 
         # HOMEON_MODE_HYSTERESIS_START
         mode_candidate = mode
@@ -4245,6 +4532,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             "PROFIT_RECHARGE",
             "PV_PRICE_EXPORT",
             "PV_LOW_PRICE_CHARGE",
+            HUAWEI_AC_CHARGE,
         }
 
         now_ts = dt_util.now().timestamp()
@@ -4299,6 +4587,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             self._homeon_last_mode_reason = str(reason)
         # HOMEON_MODE_HYSTERESIS_END
         data = {
+            **huawei_ac,
             "enabled": enabled,
             "dry_run": dry_run,
             "mode": mode,

@@ -441,6 +441,12 @@ def build_planner_data(coordinator, data: dict[str, Any]) -> dict[str, Any]:
         reason = "SOC jest poniżej poziomu awaryjnego."
         recommended_soc = max(recommended_soc, charge_target_soc)
 
+    elif current_mode == "HUAWEI_AC_CHARGE":
+        next_action = "Ładowanie AC nadwyżką Huawei"
+        next_time = "teraz"
+        reason = str(data.get("huawei_ac_reason", "Nadwyżka Huawei dostępna."))
+        recommended_soc = _f(data.get("huawei_ac_target_soc"), charge_target_soc)
+
     elif current_mode == "PV_LOW_PRICE_CHARGE":
         next_action = "Ładowanie PV w najgorszej godzinie sprzedaży"
         next_time = "teraz"
