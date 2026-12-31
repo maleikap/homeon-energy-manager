@@ -1,4 +1,13 @@
 {
+  "selector": {
+    "pro_grid_source": {
+      "options": {
+        "off": "Off",
+        "deye_sum": "Sum of Deye Grid Power sensors",
+        "external_meter": "External meter for the whole connection"
+      }
+    }
+  },
   "title": "HomeOn Energy Manager",
   "config": {
     "step": {
@@ -18,6 +27,12 @@
           "huawei_ac_grid_meter_confirmed": "Site grid power meter also covers Huawei",
           "load_power_sensor": "Load power",
           "grid_power_sensor": "Grid power",
+          "pro_grid_source": "HomeOn Pro — connection balance source (preview)",
+          "pro_deye_import_positive": "Deye Grid Power — import positive",
+          "pro_deye_export_positive": "Deye Grid Power — export positive",
+          "pro_external_grid_sensor": "HomeOn Pro — external meter power entity",
+          "pro_external_import_positive": "External meter reports positive power for import",
+          "pro_grid_coverage_confirmed": "I confirmed full, non-overlapping connection coverage",
           "grid_connection_sensor": "Grid presence / grid voltage (optional)",
           "buy_price_sensor": "Buy price",
           "sell_price_sensor": "Sell price",
@@ -76,6 +91,12 @@
           "huawei_ac_grid_meter_confirmed": "Site grid power meter also covers Huawei",
           "load_power_sensor": "Load power",
           "grid_power_sensor": "Grid power",
+          "pro_grid_source": "HomeOn Pro — connection balance source (preview)",
+          "pro_deye_import_positive": "Deye Grid Power — import positive",
+          "pro_deye_export_positive": "Deye Grid Power — export positive",
+          "pro_external_grid_sensor": "HomeOn Pro — external meter power entity",
+          "pro_external_import_positive": "External meter reports positive power for import",
+          "pro_grid_coverage_confirmed": "I confirmed full, non-overlapping connection coverage",
           "grid_connection_sensor": "Grid presence / grid voltage (optional)",
           "buy_price_sensor": "Buy price",
           "sell_price_sensor": "Sell price",

@@ -89,6 +89,11 @@ SENSORS = [
     ("off_grid", "OFF-GRID", None, "mdi:transmission-tower-off"),
     ("grid_import_w", "Import z sieci", UnitOfPower.WATT, "mdi:transmission-tower-import"),
     ("grid_export_w", "Eksport do sieci", UnitOfPower.WATT, "mdi:transmission-tower-export"),
+    ("pro_grid_status", "Pro — status bilansu przyłącza", None, "mdi:meter-electric"),
+    ("pro_grid_reason", "Pro — opis bilansu przyłącza", None, "mdi:text-box-check"),
+    ("pro_grid_net_w", "Pro — moc netto przyłącza", UnitOfPower.WATT, "mdi:transmission-tower"),
+    ("pro_grid_import_w", "Pro — import przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-import"),
+    ("pro_grid_export_w", "Pro — eksport przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-export"),
     ("huawei_ac_power_w", "Huawei AC — moc produkcji", UnitOfPower.WATT, "mdi:solar-power"),
     ("huawei_ac_surplus_w", "Huawei AC — szacowana nadwyżka", UnitOfPower.WATT, "mdi:solar-power"),
     ("huawei_ac_target_current_a", "Huawei AC — zadany limit prądu", "A", "mdi:current-dc"),
@@ -387,7 +392,7 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.64",
+            "sw_version": "1.2.65",
         }
 
     @property
@@ -395,3 +400,13 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.get(self._key)
+
+    @property
+    def extra_state_attributes(self):
+        if self._key != "pro_grid_status" or self.coordinator.data is None:
+            return None
+        return {
+            "source": self.coordinator.data.get("pro_grid_source"),
+            "source_readings_w": self.coordinator.data.get("pro_grid_readings", {}),
+            "control": "read_only",
+        }

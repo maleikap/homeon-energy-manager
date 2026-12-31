@@ -49,6 +49,12 @@ Dom i bezpieczeństwo magazynu zawsze mają pierwszeństwo przed handlem energi�
 
 ## Integracje zalecane do pełnej funkcjonalności
 
+### HomeOn Pro — pilotaż bilansu wspólnego przyłącza
+
+W opcjach **HomeOn Pro — źródło bilansu (podgląd)** wybierz sumę Grid Power dwóch lub więcej niezależnych Deye albo encję zewnętrznego licznika. Każdą encję Deye wybierz tylko raz, w grupie odpowiadającej jej znakowi. Sumowania używaj tylko wtedy, gdy falowniki mierzą różne gałęzie i razem obejmują całe przyłącze. Dwa różne identyfikatory encji mogą pokazywać ten sam fizyczny licznik; nie sumuj ich.
+
+Licznik zewnętrzny zastępuje sumę. Odczyty muszą podawać moc w W, kW lub MW i być zgłoszone przez Home Assistant w ostatnich 120 sekundach. Gdy któregoś brakuje, bilans jest niedostępny zamiast zastępowania brakującej wartości zerem. Diagnostyka **Pro — status bilansu przyłącza** pokazuje także użyte odczyty z ujednoliconym znakiem. Pilotaż tylko odczytuje dane; nie zmienia sterowania ani zabezpieczeń i nie aktywuje opłat.
+
 ### Huawei po AC i magazyn Deye
 
 W opcjach HomeOn włącz **Ładowanie Deye z nadwyżki Huawei po AC**. Wybierz surową moc czynną Huawei (np. `sensor.inwerter_moc_czynna`), zostaw **100 W** rezerwy dla garażu albo ustaw własną i wpisz bezpieczny prąd **po stronie baterii** według limitów Deye oraz BMS. Domyślne **0 A** wstrzymuje tryb. Nie podawaj encji obliczonej nadwyżki — HomeOn sam odlicza rezerwę. Dotychczasową encję PV Deye pozostaw osobno.

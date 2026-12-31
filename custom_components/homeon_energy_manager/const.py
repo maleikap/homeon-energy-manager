@@ -14,6 +14,13 @@ CONF_PV_FORECAST_TOMORROW_SENSOR = "pv_forecast_tomorrow_sensor"
 CONF_INSTALLATION_TYPE = "installation_type"
 CONF_PV_INSTALLED_KWP = "pv_installed_kwp"
 
+CONF_PRO_GRID_SOURCE = "pro_grid_source"
+CONF_PRO_DEYE_IMPORT_POSITIVE = "pro_deye_import_positive"
+CONF_PRO_DEYE_EXPORT_POSITIVE = "pro_deye_export_positive"
+CONF_PRO_EXTERNAL_GRID_SENSOR = "pro_external_grid_sensor"
+CONF_PRO_EXTERNAL_IMPORT_POSITIVE = "pro_external_import_positive"
+CONF_PRO_GRID_COVERAGE_CONFIRMED = "pro_grid_coverage_confirmed"
+
 CONF_HUAWEI_AC_ENABLED = "huawei_ac_enabled"
 CONF_HUAWEI_AC_POWER_SENSOR = "huawei_ac_power_sensor"
 CONF_HUAWEI_AC_GARAGE_RESERVE_W = "huawei_ac_garage_reserve_w"

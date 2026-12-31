@@ -1,4 +1,13 @@
 {
+  "selector": {
+    "pro_grid_source": {
+      "options": {
+        "off": "Wyłączony",
+        "deye_sum": "Suma Grid Power falowników Deye",
+        "external_meter": "Zewnętrzny licznik całego przyłącza"
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -17,6 +26,12 @@
           "huawei_ac_grid_meter_confirmed": "Pomiar mocy na przyłączu obejmuje także Huawei",
           "load_power_sensor": "Moc domu",
           "grid_power_sensor": "Moc sieci",
+          "pro_grid_source": "HomeOn Pro — źródło bilansu (podgląd)",
+          "pro_deye_import_positive": "Grid Power Deye — dodatni import",
+          "pro_deye_export_positive": "Grid Power Deye — dodatni eksport",
+          "pro_external_grid_sensor": "HomeOn Pro — encja mocy zewnętrznego licznika",
+          "pro_external_import_positive": "Dodatnia moc zewnętrznego licznika oznacza import",
+          "pro_grid_coverage_confirmed": "Potwierdzam pełny i niezdublowany pomiar przyłącza",
           "grid_connection_sensor": "Obecność sieci / napięcie sieci (opcjonalne)",
           "buy_price_sensor": "Cena zakupu energii",
           "sell_price_sensor": "Cena sprzedaży energii",
@@ -75,6 +90,12 @@
           "huawei_ac_grid_meter_confirmed": "Pomiar mocy na przyłączu obejmuje także Huawei",
           "load_power_sensor": "Moc domu",
           "grid_power_sensor": "Moc sieci",
+          "pro_grid_source": "HomeOn Pro — źródło bilansu (podgląd)",
+          "pro_deye_import_positive": "Grid Power Deye — dodatni import",
+          "pro_deye_export_positive": "Grid Power Deye — dodatni eksport",
+          "pro_external_grid_sensor": "HomeOn Pro — encja mocy zewnętrznego licznika",
+          "pro_external_import_positive": "Dodatnia moc zewnętrznego licznika oznacza import",
+          "pro_grid_coverage_confirmed": "Potwierdzam pełny i niezdublowany pomiar przyłącza",
           "grid_connection_sensor": "Obecność sieci / napięcie sieci (opcjonalne)",
           "buy_price_sensor": "Cena zakupu energii",
           "sell_price_sensor": "Cena sprzedaży energii",

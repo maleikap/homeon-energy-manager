@@ -931,6 +931,31 @@ class BehavioralManagerSimulationTests(unittest.IsolatedAsyncioTestCase):
         self.set_prices(coordinator, now, [buy] * 13, [0.42] * 13)
         return coordinator
 
+    async def test_pro_grid_hacs_pilot_normalizes_units_rejects_stale_and_does_not_control(self):
+        c = self.configure_huawei_ac(dry_run=True)
+        c.entry.data.update({
+            "huawei_ac_enabled": False, "pro_grid_source": "deye_sum",
+            "pro_deye_import_positive": ["sensor.deye_a"],
+            "pro_deye_export_positive": ["sensor.deye_b"],
+        })
+        s = c.hass.states
+        s.set("sensor.deye_a", 1.8, {"unit_of_measurement": "kW"})
+        s.set("sensor.deye_b", 600, {"unit_of_measurement": "W"})
+        data = await c._async_update_data()
+        self.assertEqual(1200, data["pro_grid_net_w"])
+        self.assertEqual(200, data["grid_power"])  # Original one-Deye input.
+        original_services = data["inverter_deye_plan"]
+        c.entry.data["pro_grid_source"] = "off"
+        disabled = await c._async_update_data()
+        self.assertEqual(original_services, disabled["inverter_deye_plan"])
+        c.entry.data["pro_grid_source"] = "deye_sum"
+        Clock.set(Clock.now() + timedelta(seconds=121))
+        s.set("sensor.deye_a", 1.8, {"unit_of_measurement": "kW"})
+        stale = await c._async_update_data()
+        self.assertIsNone(stale["pro_grid_net_w"])
+        self.assertIn("sensor.deye_b", stale["pro_grid_reason"])
+        self.assertEqual([], c.hass.services.calls)
+
     async def test_huawei_night_zero_and_missing_daytime_data_are_distinct(self):
         c = self.configure_huawei_ac()
         states = c.hass.states

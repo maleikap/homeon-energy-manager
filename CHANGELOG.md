@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.65
+
+- Pilotaż podglądu wspólnego przyłącza dla dwóch lub więcej niezależnych Deye: suma mocy netto falowników albo wskazany licznik zewnętrzny. Każde źródło może mieć inną konwencję znaku.
+- Brak świeżego odczytu blokuje obliczenie bilansu. Pilotaż jest domyślnie wyłączony, nie wysyła poleceń do falowników i nie zmienia działania istniejących trybów.
+
 ## 1.2.64
 
 - Opcjonalne ładowanie Deye z nadwyżki Huawei po AC przez istniejący sterownik Deye. Tryb jest domyślnie wyłączony, ma oddzielny limit prądu i nie zastępuje zwykłego ładowania z PV ani zaplanowanego ładowania z sieci.

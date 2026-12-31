@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 from .grid_shift import GridShiftHour, plan_grid_shift
 from .huawei_ac import AC_TO_BATTERY, huawei_charge_budget_w, huawei_charge_current_a
+from .pro_grid import PRO_GRID_OFF, build_pro_grid_balance
 from .learning import monthly_full_charge_state, update_learning
 from .planner import build_planner_data
 
@@ -24,6 +25,12 @@ from .const import (
     CONF_LOAD_POWER_SENSOR,
     CONF_GRID_POWER_SENSOR,
     CONF_GRID_CONNECTION_SENSOR,
+    CONF_PRO_GRID_SOURCE,
+    CONF_PRO_DEYE_IMPORT_POSITIVE,
+    CONF_PRO_DEYE_EXPORT_POSITIVE,
+    CONF_PRO_EXTERNAL_GRID_SENSOR,
+    CONF_PRO_EXTERNAL_IMPORT_POSITIVE,
+    CONF_PRO_GRID_COVERAGE_CONFIRMED,
     CONF_HUAWEI_AC_ENABLED,
     CONF_HUAWEI_AC_POWER_SENSOR,
     CONF_HUAWEI_AC_GARAGE_RESERVE_W,
@@ -4586,7 +4593,19 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             self._homeon_last_mode_ts = now_ts
             self._homeon_last_mode_reason = str(reason)
         # HOMEON_MODE_HYSTERESIS_END
+        # Pilot telemetry is deliberately isolated from the existing planner
+        # and Deye actuator. Selecting a source does not send any new commands.
+        pro_grid = build_pro_grid_balance(
+            source=self._conf_value(CONF_PRO_GRID_SOURCE, PRO_GRID_OFF),
+            deye_import_positive=self._entity_id_list(self._conf_value(CONF_PRO_DEYE_IMPORT_POSITIVE)),
+            deye_export_positive=self._entity_id_list(self._conf_value(CONF_PRO_DEYE_EXPORT_POSITIVE)),
+            external_entity=self._conf_value(CONF_PRO_EXTERNAL_GRID_SENSOR, ""),
+            external_import_positive=self._conf_bool(CONF_PRO_EXTERNAL_IMPORT_POSITIVE, True),
+            coverage_confirmed=self._conf_bool(CONF_PRO_GRID_COVERAGE_CONFIRMED, False),
+            read_power_w=self._fresh_power_w,
+        )
         data = {
+            **pro_grid,
             **huawei_ac,
             "enabled": enabled,
             "dry_run": dry_run,

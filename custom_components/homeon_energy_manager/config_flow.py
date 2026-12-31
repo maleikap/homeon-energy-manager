@@ -5,6 +5,8 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 
+from .pro_grid import PRO_GRID_DEYE_SUM, PRO_GRID_EXTERNAL, PRO_GRID_OFF
+
 from .const import (
     DOMAIN,
     CONF_SOC_SENSOR,
@@ -14,6 +16,12 @@ from .const import (
     CONF_LOAD_POWER_SENSOR,
     CONF_GRID_POWER_SENSOR,
     CONF_GRID_CONNECTION_SENSOR,
+    CONF_PRO_GRID_SOURCE,
+    CONF_PRO_DEYE_IMPORT_POSITIVE,
+    CONF_PRO_DEYE_EXPORT_POSITIVE,
+    CONF_PRO_EXTERNAL_GRID_SENSOR,
+    CONF_PRO_EXTERNAL_IMPORT_POSITIVE,
+    CONF_PRO_GRID_COVERAGE_CONFIRMED,
     CONF_BUY_PRICE_SENSOR,
     CONF_SELL_PRICE_SENSOR,
     CONF_PV_FORECAST_TODAY_SENSOR,
@@ -67,6 +75,16 @@ from .const import (
 SENSOR_SELECTOR = selector.EntitySelector(
     selector.EntitySelectorConfig(domain="sensor")
 )
+
+POWER_SENSORS_SELECTOR = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain="sensor", multiple=True)
+)
+
+PRO_GRID_SOURCE_SELECTOR = selector.SelectSelector(selector.SelectSelectorConfig(
+    options=[PRO_GRID_OFF, PRO_GRID_DEYE_SUM, PRO_GRID_EXTERNAL],
+    mode=selector.SelectSelectorMode.DROPDOWN,
+    translation_key="pro_grid_source",
+))
 
 GRID_CONNECTION_SELECTOR = selector.EntitySelector(
     selector.EntitySelectorConfig(domain=["binary_sensor", "sensor"])
@@ -125,6 +143,12 @@ def _schema(defaults: dict | None = None) -> vol.Schema:
             vol.Required(CONF_HUAWEI_AC_GRID_METER_CONFIRMED, default=value(CONF_HUAWEI_AC_GRID_METER_CONFIRMED, False)): selector.BooleanSelector(),
             required_entity(CONF_LOAD_POWER_SENSOR): SENSOR_SELECTOR,
             required_entity(CONF_GRID_POWER_SENSOR): SENSOR_SELECTOR,
+            vol.Required(CONF_PRO_GRID_SOURCE, default=value(CONF_PRO_GRID_SOURCE, PRO_GRID_OFF)): PRO_GRID_SOURCE_SELECTOR,
+            vol.Optional(CONF_PRO_DEYE_IMPORT_POSITIVE, default=value(CONF_PRO_DEYE_IMPORT_POSITIVE, [])): POWER_SENSORS_SELECTOR,
+            vol.Optional(CONF_PRO_DEYE_EXPORT_POSITIVE, default=value(CONF_PRO_DEYE_EXPORT_POSITIVE, [])): POWER_SENSORS_SELECTOR,
+            optional_entity(CONF_PRO_EXTERNAL_GRID_SENSOR): SENSOR_SELECTOR,
+            vol.Required(CONF_PRO_EXTERNAL_IMPORT_POSITIVE, default=value(CONF_PRO_EXTERNAL_IMPORT_POSITIVE, True)): selector.BooleanSelector(),
+            vol.Required(CONF_PRO_GRID_COVERAGE_CONFIRMED, default=value(CONF_PRO_GRID_COVERAGE_CONFIRMED, False)): selector.BooleanSelector(),
             optional_entity(CONF_GRID_CONNECTION_SENSOR): GRID_CONNECTION_SELECTOR,
             required_entity(CONF_BUY_PRICE_SENSOR, DEFAULT_PSTRYK_BUY_PRICE_SENSOR): SENSOR_SELECTOR,
             required_entity(CONF_SELL_PRICE_SENSOR, DEFAULT_PSTRYK_SELL_PRICE_SENSOR): SENSOR_SELECTOR,
