@@ -95,6 +95,10 @@ SENSORS = [
     ("pro_grid_net_w", "Pro — moc netto przyłącza", UnitOfPower.WATT, "mdi:transmission-tower"),
     ("pro_grid_import_w", "Pro — import przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-import"),
     ("pro_grid_export_w", "Pro — eksport przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-export"),
+    ("pro_group_status", "Pro — status wspólnego sterowania", None, "mdi:solar-power-variant"),
+    ("pro_group_reason", "Pro — decyzja wspólnego sterowania", None, "mdi:text-box-check"),
+    ("pro_group_limit_w", "Pro — limit eksportu przyłącza", UnitOfPower.WATT, "mdi:transmission-tower-export"),
+    ("pro_group_budget_w", "Pro — suma dopuszczonych limitów Deye", UnitOfPower.WATT, "mdi:lightning-bolt"),
     ("huawei_ac_power_w", "Huawei AC — moc produkcji", UnitOfPower.WATT, "mdi:solar-power"),
     ("huawei_ac_surplus_w", "Huawei AC — szacowana nadwyżka", UnitOfPower.WATT, "mdi:solar-power"),
     ("huawei_ac_target_current_a", "Huawei AC — zadany limit prądu", "A", "mdi:current-dc"),
@@ -394,7 +398,7 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.66",
+            "sw_version": "1.2.67",
         }
 
     @property
@@ -416,6 +420,12 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
                 "source": data.get("pro_grid_source"),
                 "source_readings_w": data.get("pro_grid_readings", {}),
                 "control": "read_only",
+            }
+        if self._key == "pro_group_status":
+            return {
+                "members": data.get("pro_group_members", {}),
+                "allowed_solar_sell": data.get("pro_group_allowed", []),
+                "plan": data.get("pro_group_plan"),
             }
         if self._key == "pv_forecast_status":
             return data.get("pv_forecast_sources")

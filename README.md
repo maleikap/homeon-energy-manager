@@ -55,6 +55,17 @@ W opcjach **HomeOn Pro — źródło bilansu (podgląd)** wybierz sumę Grid Pow
 
 Licznik zewnętrzny zastępuje sumę. Odczyty muszą podawać moc w W, kW lub MW i być zgłoszone przez Home Assistant w ostatnich 120 sekundach. Gdy któregoś brakuje, bilans jest niedostępny zamiast zastępowania brakującej wartości zerem. Diagnostyka **Pro — status bilansu przyłącza** pokazuje także użyte odczyty z ujednoliconym znakiem. Pilotaż tylko odczytuje dane; nie zmienia sterowania ani zabezpieczeń i nie aktywuje opłat.
 
+### HomeOn Pro — wspólna zgoda eksportu PV dla dwóch Deye
+
+Osobny, domyślnie wyłączony tryb pozwala sterować **Solar Sell** dwóch niezależnych Deye na jednym przyłączu. Nie używa `Export First`, nie sprzedaje energii z baterii i nie steruje Time of Use, zakupem energii, ładowaniem ani prądami magazynów. Po włączeniu zastępuje dotychczasowe sterowanie pierwszym falownikiem. Lokalne programy i zabezpieczenia falowników pozostają w użyciu, a indywidualne funkcje wykonawcze HomeOn (m.in. ładowanie miesięczne i w tanich godzinach) nie są wykonywane w tym trybie. Nie należy jednocześnie używać trybu handlu baterią, zarabiania ani Huawei AC.
+
+1. Wskaż zweryfikowane źródło bilansu: dwa pomiary osobnych gałęzi albo jeden zewnętrzny licznik całego przyłącza. Potwierdź pokrycie, znaki importu/eksportu i brak podwójnego pomiaru.
+2. Przypisz do każdego Deye własny przełącznik Solar Sell, stan pracy sieci (binarny, `on` = jest sieć), tryb pracy i odczyt rzeczywistej nastawy **Max Sell Power** z jednostką W, kW lub MW. Pierwszy Deye używa dotychczasowych pól Solar Sell, trybu i obecności sieci. Encje każdego zestawu muszą należeć do właściwego urządzenia w rejestrze HA.
+3. Ustaw faktycznie dopuszczalny **łączny limit eksportu [W]**. Przed potwierdzeniem sprawdź na instalacji, że sprzętowe limity obu urządzeń są skuteczne w używanym trybie i że ich suma nie przekracza limitu przyłącza z uwzględnieniem innych źródeł. HomeOn nie zapisuje nastaw limitów ani nie zastępuje niezależnego sprzętowego ograniczenia eksportu.
+4. Włącz opcję grupową i sprawdź diagnostykę w `dry-run`. Zgoda na eksport wymaga dnia, dodatniej ceny co najmniej równej progowi **Cena dobrej sprzedaży**, aktualnych odczytów i potwierdzonych nastaw obu falowników. W trybie rzeczywistym HomeOn włącza Solar Sell kolejno; przy przekroczeniu limitu, braku pomiaru lub zaniku sieci próbuje wyłączyć Solar Sell w obu. Utrata łączności może uniemożliwić zapis — zabezpieczenia sprzętowe muszą działać niezależnie od Home Assistant.
+
+Przed wyłączeniem rzeczywistego sterowania sprawdź obie nastawy Solar Sell. Przełączenie na `dry-run` lub wyłączenie sterowania nie cofa komend już przyjętych przez falowniki.
+
 ### Huawei po AC i magazyn Deye
 
 W opcjach HomeOn włącz **Ładowanie Deye z nadwyżki Huawei po AC**. Wybierz surową moc czynną Huawei (np. `sensor.inwerter_moc_czynna`), zostaw **100 W** rezerwy dla garażu albo ustaw własną i wpisz bezpieczny prąd **po stronie baterii** według limitów Deye oraz BMS. Domyślne **0 A** wstrzymuje tryb. Nie podawaj encji obliczonej nadwyżki — HomeOn sam odlicza rezerwę. Dotychczasową encję PV Deye pozostaw osobno.

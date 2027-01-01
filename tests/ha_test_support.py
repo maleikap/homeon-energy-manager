@@ -34,6 +34,7 @@ def install_homeassistant_stubs() -> None:
     core = types.ModuleType("homeassistant.core")
     const = types.ModuleType("homeassistant.const")
     helpers = types.ModuleType("homeassistant.helpers")
+    entity_registry = types.ModuleType("homeassistant.helpers.entity_registry")
     entity = types.ModuleType("homeassistant.helpers.entity")
     entity_platform = types.ModuleType("homeassistant.helpers.entity_platform")
     update_coordinator = types.ModuleType("homeassistant.helpers.update_coordinator")
@@ -91,6 +92,12 @@ def install_homeassistant_stubs() -> None:
     const.UnitOfPower = types.SimpleNamespace(WATT="W")
     sensor.SensorEntity = SensorEntity
     entity.EntityCategory = types.SimpleNamespace(DIAGNOSTIC="diagnostic")
+    entity_registry.async_get = lambda hass: types.SimpleNamespace(
+        async_get=lambda entity_id: (
+            types.SimpleNamespace(device_id=hass.entity_devices[entity_id])
+            if entity_id in hass.entity_devices else None
+        )
+    )
     entity_platform.AddEntitiesCallback = object
     update_coordinator.CoordinatorEntity = CoordinatorEntity
     update_coordinator.DataUpdateCoordinator = DataUpdateCoordinator
@@ -106,6 +113,7 @@ def install_homeassistant_stubs() -> None:
             "homeassistant.core": core,
             "homeassistant.const": const,
             "homeassistant.helpers": helpers,
+            "homeassistant.helpers.entity_registry": entity_registry,
             "homeassistant.helpers.entity": entity,
             "homeassistant.helpers.entity_platform": entity_platform,
             "homeassistant.helpers.update_coordinator": update_coordinator,
@@ -164,6 +172,7 @@ class FakeHass:
         self.states = FakeStates(states)
         self.services = FakeServices(self.states)
         self.data: dict = {}
+        self.entity_devices: dict[str, str] = {}
         self.config = types.SimpleNamespace(latitude=50.16)
         self.bus = types.SimpleNamespace(async_fire=lambda *args, **kwargs: None)
 

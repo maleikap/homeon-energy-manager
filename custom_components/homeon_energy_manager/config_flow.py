@@ -22,6 +22,14 @@ from .const import (
     CONF_PRO_EXTERNAL_GRID_SENSOR,
     CONF_PRO_EXTERNAL_IMPORT_POSITIVE,
     CONF_PRO_GRID_COVERAGE_CONFIRMED,
+    CONF_PRO_GROUP_ENABLED,
+    CONF_PRO_GROUP_LIMIT_W,
+    CONF_PRO_GROUP_LIMITS_CONFIRMED,
+    CONF_PRO_GROUP_FIRST_EXPORT_CAP,
+    CONF_PRO_GROUP_SECOND_EXPORT_CAP,
+    CONF_PRO_GROUP_SECOND_SOLAR_SELL,
+    CONF_PRO_GROUP_SECOND_WORK_MODE,
+    CONF_PRO_GROUP_SECOND_GRID,
     CONF_BUY_PRICE_SENSOR,
     CONF_SELL_PRICE_SENSOR,
     CONF_PV_FORECAST_TODAY_SENSOR,
@@ -102,6 +110,14 @@ SELECT_SELECTOR = selector.EntitySelector(
     selector.EntitySelectorConfig(domain="select")
 )
 
+EXPORT_CAP_SELECTOR = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain=["number", "sensor"])
+)
+
+BINARY_SENSOR_SELECTOR = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain="binary_sensor")
+)
+
 INSTALLATION_TYPE_SELECTOR = selector.SelectSelector(
     selector.SelectSelectorConfig(
         options=[
@@ -149,6 +165,14 @@ def _schema(defaults: dict | None = None) -> vol.Schema:
             optional_entity(CONF_PRO_EXTERNAL_GRID_SENSOR): SENSOR_SELECTOR,
             vol.Required(CONF_PRO_EXTERNAL_IMPORT_POSITIVE, default=value(CONF_PRO_EXTERNAL_IMPORT_POSITIVE, True)): selector.BooleanSelector(),
             vol.Required(CONF_PRO_GRID_COVERAGE_CONFIRMED, default=value(CONF_PRO_GRID_COVERAGE_CONFIRMED, False)): selector.BooleanSelector(),
+            vol.Required(CONF_PRO_GROUP_ENABLED, default=value(CONF_PRO_GROUP_ENABLED, False)): selector.BooleanSelector(),
+            vol.Required(CONF_PRO_GROUP_LIMIT_W, default=value(CONF_PRO_GROUP_LIMIT_W, 0)): vol.All(vol.Coerce(int), vol.Range(min=0, max=200_000)),
+            vol.Required(CONF_PRO_GROUP_LIMITS_CONFIRMED, default=value(CONF_PRO_GROUP_LIMITS_CONFIRMED, False)): selector.BooleanSelector(),
+            optional_entity(CONF_PRO_GROUP_FIRST_EXPORT_CAP): EXPORT_CAP_SELECTOR,
+            optional_entity(CONF_PRO_GROUP_SECOND_EXPORT_CAP): EXPORT_CAP_SELECTOR,
+            optional_entity(CONF_PRO_GROUP_SECOND_SOLAR_SELL): SWITCH_SELECTOR,
+            optional_entity(CONF_PRO_GROUP_SECOND_WORK_MODE): SELECT_SELECTOR,
+            optional_entity(CONF_PRO_GROUP_SECOND_GRID): BINARY_SENSOR_SELECTOR,
             optional_entity(CONF_GRID_CONNECTION_SENSOR): GRID_CONNECTION_SELECTOR,
             required_entity(CONF_BUY_PRICE_SENSOR, DEFAULT_PSTRYK_BUY_PRICE_SENSOR): SENSOR_SELECTOR,
             required_entity(CONF_SELL_PRICE_SENSOR, DEFAULT_PSTRYK_SELL_PRICE_SENSOR): SENSOR_SELECTOR,
