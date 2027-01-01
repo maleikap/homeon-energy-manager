@@ -95,7 +95,7 @@ Do dokładnego planowania magazynu zalecana jest jedna z integracji:
 - Solcast PV Forecast,
 - inne źródło udostępniające prognozę produkcji dzisiaj i jutro.
 
-Brak prognozy nie blokuje uruchomienia integracji, ale ogranicza jakość planowania.
+Brak prognozy nie blokuje uruchomienia integracji, ale ogranicza jakość planowania. Encja **Status źródła prognozy PV** odróżnia brak konfiguracji lub odczytu od poprawnej prognozy 0 kWh. Pokazuje też, czy źródło jest dostępne oddzielnie dla dziś i jutra.
 
 ### Integracja falownika
 
@@ -130,7 +130,7 @@ HomeOn automatycznie rozpoznaje standardowe encje Deye/Sunsynk oraz profil Solar
 
 Manager odczytuje godzinę rozpoczęcia każdego programu z jego bieżącego stanu, dlatego nakładające się listy `options` nie powodują błędnego wyboru slotu. Obsługiwane są godziny co 15 minut, zapis z zerem i bez zera na początku oraz program obejmujący przejście przez północ. HomeOn nie zmienia godzin granicznych. Dla aktywnego programu ustawia wyłącznie dozwoloną opcję ładowania i jego cel SOC.
 
-Przy włączonym sterowaniu `Use Timer` jest utrzymywany w stanie `on`. W dry-run HomeOn jedynie pokazuje planowaną zmianę. Aktywny program, jego początek oraz bieżący SOC pozostają widoczne w diagnostyce również wtedy, gdy rzeczywiste sterowanie falownikiem jest wyłączone.
+Przy włączonym sterowaniu binarny `switch.ss_use_timer` jest utrzymywany w stanie `on`. Kalendarz `select.inverter_time_of_use` dla standardowego profilu jest tylko odczytywany: HomeOn wyświetla np. `Week`, ale nie zmienia wyboru dni. W dry-run HomeOn jedynie pokazuje planowane zmiany. Aktywny program, jego początek oraz bieżący SOC pozostają widoczne w diagnostyce również wtedy, gdy rzeczywiste sterowanie falownikiem jest wyłączone.
 
 ### Praca OFF-GRID
 

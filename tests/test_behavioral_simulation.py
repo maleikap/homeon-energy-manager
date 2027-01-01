@@ -23,6 +23,8 @@ from custom_components.homeon_energy_manager.const import DOMAIN  # noqa: E402
 from custom_components.homeon_energy_manager.const import (  # noqa: E402
     CONF_BATTERY_VOLTAGE_SENSOR,
     CONF_GRID_CONNECTION_SENSOR,
+    CONF_PV_FORECAST_TODAY_SENSOR,
+    CONF_PV_FORECAST_TOMORROW_SENSOR,
     CONF_SELL_PRICE_SENSOR,
     DEFAULT_PSTRYK_SELL_PRICE_SENSOR,
     DEFAULT_PSTRYK_SELL_PRICE_TOMORROW_SENSOR,
@@ -32,6 +34,7 @@ from custom_components.homeon_energy_manager.const import (  # noqa: E402
 from custom_components.homeon_energy_manager.coordinator import (  # noqa: E402
     HomeOnEnergyCoordinator,
 )
+from custom_components.homeon_energy_manager.sensor import HomeOnSensor  # noqa: E402
 from custom_components.homeon_energy_manager.learning import (  # noqa: E402
     monthly_full_charge_state,
     update_learning,
@@ -85,6 +88,40 @@ class BehavioralManagerSimulationTests(unittest.IsolatedAsyncioTestCase):
     def set_prices(coordinator, start: datetime, buy: list[float], sell: list[float]):
         coordinator.hass.states.set(BUY, buy[0], {"today_prices": rows(start, buy)})
         coordinator.hass.states.set(SELL, sell[0], {"today_prices": rows(start, sell)})
+
+    def test_long_ems_decision_keeps_valid_state_and_full_text(self):
+        coordinator = self.make_coordinator(datetime(2027, 1, 1, 15, 0, tzinfo=WARSAW))
+        value = "Rezerwa na jutro. " + "Wybrane godziny ładowania, cena zakupu. " * 12
+        coordinator.data = {"reason": value}
+        sensor = HomeOnSensor(coordinator, coordinator.entry, "reason", "Decyzja EMS", None, "")
+
+        self.assertEqual(value[:254] + "…", sensor.native_value)
+        self.assertEqual({"full_text": value}, sensor.extra_state_attributes)
+        coordinator.data["reason"] = value[:255]
+        self.assertEqual(value[:255], sensor.native_value)
+        self.assertIsNone(sensor.extra_state_attributes)
+
+    def test_pv_forecast_distinguishes_valid_zero_unavailable_and_not_configured(self):
+        coordinator = self.make_coordinator(datetime(2027, 1, 1, 15, 0, tzinfo=WARSAW))
+        self.assertEqual("NIESKONFIGUROWANA", coordinator._pv_forecast_inputs()[2])
+        coordinator.entry.options.update(
+            {
+                CONF_PV_FORECAST_TODAY_SENSOR: "sensor.forecast_today",
+                CONF_PV_FORECAST_TOMORROW_SENSOR: "sensor.forecast_tomorrow",
+            }
+        )
+        states = coordinator.hass.states
+        states.set("sensor.forecast_tomorrow", "unavailable")
+        self.assertEqual((None, None, "NIEDOSTĘPNA"), coordinator._pv_forecast_inputs()[:3])
+
+        states.set("sensor.forecast_today", "0", {"unit_of_measurement": "kWh"})
+        self.assertEqual((0.0, None, "CZĘŚCIOWA"), coordinator._pv_forecast_inputs()[:3])
+
+        states.set("sensor.forecast_tomorrow", "32.3", {"unit_of_measurement": "kWh"})
+        today, tomorrow, status, sources = coordinator._pv_forecast_inputs()
+        self.assertEqual((0.0, 32.3, "OK"), (today, tomorrow, status))
+        self.assertEqual("sensor.forecast_tomorrow", sources["tomorrow_entity"])
+        self.assertTrue(sources["today_available"])
 
     def test_night_plan_charges_before_three_oclock_heat_pump(self):
         now = datetime(2026, 1, 10, 0, 5, tzinfo=WARSAW)
@@ -1228,6 +1265,47 @@ class BehavioralManagerSimulationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(16.0, result["inverter_tou_current_soc"])
         self.assertEqual(16.0, result["inverter_tou_target_soc"])
         self.assertEqual("on", result["inverter_tou_use_timer_state"])
+
+    async def test_native_deye_timer_calendar_is_reported_but_not_changed(self):
+        coordinator = self.make_coordinator(datetime(2027, 1, 1, 18, 30, tzinfo=WARSAW))
+        self.configure_six_deye_tou_slots(coordinator)
+        states = coordinator.hass.states
+        states.set("select.inverter_time_of_use", "Week", {"options": ["Week", "Monday", "Disabled"]})
+        states.set("select.inverter_2_time_of_use", "Disabled", {"options": ["Week", "Disabled"]})
+
+        result = await coordinator._async_apply_inverter_control(
+            {"mode": "HOME_BATTERY_PRIORITY", "soc": 65.0, "min_soc": 16.0}
+        )
+
+        self.assertEqual("select.inverter_time_of_use", result["inverter_tou_use_timer_entity"])
+        self.assertEqual("Week", result["inverter_tou_use_timer_state"])
+        self.assertEqual(6, result["inverter_tou_active_slot"])
+        self.assertEqual("No Grid", states.get("select.inverter_program_6_charging").state)
+        self.assertEqual("Week", states.get("select.inverter_time_of_use").state)
+        self.assertEqual("Disabled", states.get("select.inverter_2_time_of_use").state)
+        self.assertTrue(
+            all("time_of_use" not in cmd["entity_id"] for _, _, cmd in coordinator.hass.services.calls)
+        )
+
+    async def test_load_dry_run_uses_the_same_mode_in_description_and_plan(self):
+        coordinator = self.make_coordinator(
+            datetime(2027, 1, 1, 18, 30, tzinfo=WARSAW), runtime={"dry_run": True}
+        )
+        self.configure_six_deye_tou_slots(coordinator)
+        coordinator.hass.states.set(
+            "select.inverter_work_mode", "Export First",
+            {"options": ["Export First", "Zero Export To CT", "Zero Export To Load"]},
+        )
+
+        result = await coordinator._async_apply_inverter_control(
+            {"mode": "HOME_BATTERY_PRIORITY", "soc": 65.0, "min_soc": 16.0, "installation_type": "load"}
+        )
+
+        self.assertEqual("Zero Export To Load", result["inverter_work_mode_target"])
+        self.assertIn("Zero Export To Load", result["inverter_control_action"])
+        self.assertNotIn("Zero Export To CT", result["inverter_control_action"])
+        self.assertIn("select.inverter_work_mode: Zero Export To Load", result["inverter_deye_plan"])
+        self.assertEqual([], coordinator.hass.services.calls)
 
     async def test_solarman_grid_charge_uses_active_slot_and_enables_timer(self):
         now = datetime(2026, 11, 26, 3, 30, tzinfo=WARSAW)

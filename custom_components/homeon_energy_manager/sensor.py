@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 
 PERCENT = "%"
+MAX_STATE_LENGTH = 255
 
 MAIN_SENSOR_KEYS = {
     "mode",
@@ -115,6 +116,7 @@ SENSORS = [
     ("next_better_sell_time", "Godzina następnej lepszej sprzedaży", None, "mdi:clock-fast"),
     ("pv_forecast_today", "Prognoza PV dziś", UnitOfEnergy.KILO_WATT_HOUR, "mdi:weather-sunny"),
     ("pv_forecast_tomorrow", "Prognoza PV jutro", UnitOfEnergy.KILO_WATT_HOUR, "mdi:weather-sunny-alert"),
+    ("pv_forecast_status", "Status źródła prognozy PV", None, "mdi:weather-partly-cloudy"),
     ("pv_forecast_tomorrow_control", "Prognoza PV jutro użyta przez EMS", UnitOfEnergy.KILO_WATT_HOUR, "mdi:weather-partly-cloudy"),
     ("pv_forecast_control_factor", "Korekta prognozy PV EMS", None, "mdi:tune-variant"),
     ("pv_price_strategy_status", "Strategia cenowa PV", None, "mdi:solar-power-variant"),
@@ -392,21 +394,32 @@ class HomeOnSensor(CoordinatorEntity, SensorEntity):
             "name": "HomeOn Energy Manager",
             "manufacturer": "HomeOn",
             "model": "Energy Manager",
-            "sw_version": "1.2.65",
+            "sw_version": "1.2.66",
         }
 
     @property
     def native_value(self):
         if self.coordinator.data is None:
             return None
-        return self.coordinator.data.get(self._key)
+        value = self.coordinator.data.get(self._key)
+        if isinstance(value, str) and len(value) > MAX_STATE_LENGTH:
+            return f"{value[:MAX_STATE_LENGTH - 1]}…"
+        return value
 
     @property
     def extra_state_attributes(self):
-        if self._key != "pro_grid_status" or self.coordinator.data is None:
+        data = self.coordinator.data
+        if data is None:
             return None
-        return {
-            "source": self.coordinator.data.get("pro_grid_source"),
-            "source_readings_w": self.coordinator.data.get("pro_grid_readings", {}),
-            "control": "read_only",
-        }
+        if self._key == "pro_grid_status":
+            return {
+                "source": data.get("pro_grid_source"),
+                "source_readings_w": data.get("pro_grid_readings", {}),
+                "control": "read_only",
+            }
+        if self._key == "pv_forecast_status":
+            return data.get("pv_forecast_sources")
+        value = data.get(self._key)
+        if isinstance(value, str) and len(value) > MAX_STATE_LENGTH:
+            return {"full_text": value}
+        return None

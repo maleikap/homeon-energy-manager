@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.66
+
+- Długie decyzje EMS i inne tekstowe stany nie znikają już w Home Assistant. Pełny tekst pozostaje w atrybucie `full_text`.
+- Opis polecenia Deye pokazuje rzeczywisty tryb normalny wybrany dla instalacji, np. `Zero Export To Load` zamiast `Zero Export To CT`.
+- Diagnostyka Time of Use odczytuje także `select.inverter_time_of_use`, bez nadpisywania kalendarza falownika.
+- Osobny status źródła prognozy PV odróżnia brak danych od poprawnej prognozy 0 kWh.
+
 ## 1.2.65
 
 - Pilotaż podglądu wspólnego przyłącza dla dwóch lub więcej niezależnych Deye: suma mocy netto falowników albo wskazany licznik zewnętrzny. Każde źródło może mieć inną konwencję znaku.

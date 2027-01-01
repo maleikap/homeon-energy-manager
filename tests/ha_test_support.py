@@ -28,10 +28,14 @@ def install_homeassistant_stubs() -> None:
         return
 
     homeassistant = types.ModuleType("homeassistant")
+    components = types.ModuleType("homeassistant.components")
+    sensor = types.ModuleType("homeassistant.components.sensor")
     config_entries = types.ModuleType("homeassistant.config_entries")
     core = types.ModuleType("homeassistant.core")
     const = types.ModuleType("homeassistant.const")
     helpers = types.ModuleType("homeassistant.helpers")
+    entity = types.ModuleType("homeassistant.helpers.entity")
+    entity_platform = types.ModuleType("homeassistant.helpers.entity_platform")
     update_coordinator = types.ModuleType("homeassistant.helpers.update_coordinator")
     storage = types.ModuleType("homeassistant.helpers.storage")
     util = types.ModuleType("homeassistant.util")
@@ -47,6 +51,13 @@ def install_homeassistant_stubs() -> None:
         SENSOR = "sensor"
         SWITCH = "switch"
         NUMBER = "number"
+
+    class SensorEntity:
+        pass
+
+    class CoordinatorEntity:
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
 
     class DataUpdateCoordinator:
         def __init__(self, hass, *args, **kwargs):
@@ -76,6 +87,12 @@ def install_homeassistant_stubs() -> None:
     config_entries.ConfigEntry = ConfigEntry
     core.HomeAssistant = HomeAssistant
     const.Platform = Platform
+    const.UnitOfEnergy = types.SimpleNamespace(KILO_WATT_HOUR="kWh")
+    const.UnitOfPower = types.SimpleNamespace(WATT="W")
+    sensor.SensorEntity = SensorEntity
+    entity.EntityCategory = types.SimpleNamespace(DIAGNOSTIC="diagnostic")
+    entity_platform.AddEntitiesCallback = object
+    update_coordinator.CoordinatorEntity = CoordinatorEntity
     update_coordinator.DataUpdateCoordinator = DataUpdateCoordinator
     storage.Store = Store
     util.dt = dt_module
@@ -83,10 +100,14 @@ def install_homeassistant_stubs() -> None:
     sys.modules.update(
         {
             "homeassistant": homeassistant,
+            "homeassistant.components": components,
+            "homeassistant.components.sensor": sensor,
             "homeassistant.config_entries": config_entries,
             "homeassistant.core": core,
             "homeassistant.const": const,
             "homeassistant.helpers": helpers,
+            "homeassistant.helpers.entity": entity,
+            "homeassistant.helpers.entity_platform": entity_platform,
             "homeassistant.helpers.update_coordinator": update_coordinator,
             "homeassistant.helpers.storage": storage,
             "homeassistant.util": util,

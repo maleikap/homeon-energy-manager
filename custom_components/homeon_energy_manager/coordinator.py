@@ -604,6 +604,31 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
     def _state_float_by_key(self, key: str, default: float = 0.0) -> float:
         return self._state_float_by_entity(self._conf_value(key), default)
 
+    def _pv_forecast_inputs(self) -> tuple[float | None, float | None, str, dict[str, Any]]:
+        """Distinguish a valid 0 kWh from missing data without changing the fallback."""
+        sources = {}
+        values = []
+        for day, key in (
+            ("today", CONF_PV_FORECAST_TODAY_SENSOR),
+            ("tomorrow", CONF_PV_FORECAST_TOMORROW_SENSOR),
+        ):
+            entity_id = self._conf_value(key)
+            value = self._state_float_by_entity(entity_id, None)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                value = None
+            sources[f"{day}_entity"] = entity_id or None
+            sources[f"{day}_available"] = value is not None
+            values.append(value)
+        if all(value is not None for value in values):
+            status = "OK"
+        elif any(value is not None for value in values):
+            status = "CZĘŚCIOWA"
+        elif sources["today_entity"] or sources["tomorrow_entity"]:
+            status = "NIEDOSTĘPNA"
+        else:
+            status = "NIESKONFIGUROWANA"
+        return values[0], values[1], status, sources
+
     def _state_text_by_entity(self, entity_id: str, default: str) -> str:
         state = self.hass.states.get(entity_id)
         if state is None:
@@ -2347,7 +2372,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         tou_profiles: tuple[dict[str, Any], ...] = (
             {
                 "name": "DEYE / SUNSYNK",
-                "use_timer": None,
+                "timer_select": "select.inverter_time_of_use",
                 "slots": {
                     slot: {
                         "time": f"time.inverter_program_{slot}_time",
@@ -2359,7 +2384,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             },
             {
                 "name": "SOLARMAN SS",
-                "use_timer": "switch.ss_use_timer",
+                "timer_switch": "switch.ss_use_timer",
                 "slots": {
                     slot: {
                         "time": f"select.ss_prog{slot}_time",
@@ -2390,9 +2415,20 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         tou_profile = max(tou_profiles, key=_tou_profile_score)
         tou_profile_score = _tou_profile_score(tou_profile)
         tou_slots: dict[int, dict[str, str]] = tou_profile["slots"]
-        tou_use_timer_entity = str(tou_profile.get("use_timer") or "")
-        if tou_use_timer_entity and self.hass.states.get(tou_use_timer_entity) is None:
-            tou_use_timer_entity = ""
+        tou_use_timer_switch = str(tou_profile.get("timer_switch") or "")
+        if tou_use_timer_switch and self.hass.states.get(tou_use_timer_switch) is None:
+            tou_use_timer_switch = ""
+        tou_use_timer_entity = tou_use_timer_switch
+        # A calendar selector is not a switch. Read it for the matching
+        # program profile without replacing the user's weekly schedule.
+        tou_timer_select = tou_profile.get("timer_select")
+        if (
+            tou_profile_score[0] > 0
+            and not tou_use_timer_entity
+            and tou_timer_select
+            and self.hass.states.get(tou_timer_select) is not None
+        ):
+            tou_use_timer_entity = tou_timer_select
 
         def _active_tou_slot() -> int | None:
             """Return the slot with the latest configured start before now."""
@@ -2570,7 +2606,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 and all(v is not None and math.isfinite(v) for v in (current_a, minimum_a, maximum_a, step_a))
                 and 0 <= minimum_a < maximum_a and step_a > 0
                 and inverter_work_mode_pv_charge_option.lower() in [str(opt).lower() for opt in work_options]
-                and (not tou_use_timer_entity or data["inverter_tou_use_timer_state"] in {"on", "off"})
+                and (not tou_use_timer_switch or data["inverter_tou_use_timer_state"] in {"on", "off"})
                 and not (full_soc_charge_lock or battery_voltage_high_lock or battery_voltage_low_lock)
             ):
                 target_current_a = huawei_charge_current_a(
@@ -2592,7 +2628,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                     inverter_work_mode_current.lower() == inverter_work_mode_pv_charge_option.lower()
                     and charging_state.state == grid_option
                     and active_tou_soc == target_soc
-                    and (not tou_use_timer_entity or data["inverter_tou_use_timer_state"] == "on")
+                    and (not tou_use_timer_switch or data["inverter_tou_use_timer_state"] == "on")
                 )
                 already_armed = huawei_owner and grid_switch_readback == "on"
                 huawei_reduction = already_armed and target_current_a < current_a
@@ -2645,11 +2681,10 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             else:
                 data["inverter_tou_control_status"] = "BŁĄD — NIE ROZPOZNANO OPCJI TIME OF USE"
 
-        # Solarman ignores program SOC/charge selections while Use Timer is
-        # disabled. Keep it enabled whenever real inverter control is enabled;
-        # dry-run only reports the pending switch command.
-        if tou_use_timer_entity:
-            sw(tou_use_timer_entity, True)
+        # Keep the binary Solarman Use Timer enabled. The native Time of Use
+        # calendar is read-only and must never receive this switch command.
+        if tou_use_timer_switch:
+            sw(tou_use_timer_switch, True)
 
         if mode == "OFF_GRID":
             executor_mode = "OFF_GRID"
@@ -2671,7 +2706,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif mode == "SAFE_MODE":
             executor_mode = "SAFE_MODE"
-            action = "SAFE_MODE — błąd danych, ustawiam Zero Export To CT i blokuję handel"
+            action = f"SAFE_MODE — błąd danych, ustawiam {inverter_work_mode_pv_charge_option} i blokuję handel"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_export_surplus, False)
@@ -2679,7 +2714,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_discharge_current, inverter_safe_discharge_current_a)
 
         elif mode == "HOME_BATTERY_PRIORITY":
-            action = "Ochrona domu — przywracam Zero Export To CT i pełną moc rozładowania dla autokonsumpcji"
+            action = f"Ochrona domu — przywracam {inverter_work_mode_pv_charge_option} i pełną moc rozładowania dla autokonsumpcji"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_grid_charging, False)
@@ -2709,7 +2744,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif weather_lock:
             executor_mode = "WEATHER_HOLD_RESERVE"
-            action = "Pogoda/PV: ustawiam Zero Export To CT i zostawiam energię na kolejny dzień"
+            action = f"Pogoda/PV: ustawiam {inverter_work_mode_pv_charge_option} i zostawiam energię na kolejny dzień"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_export_surplus, sell_solar_allowed)
@@ -2735,7 +2770,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_discharge_current, 0.0)
 
         elif mode == "EMERGENCY_RESERVE":
-            action = "Awaryjny SOC — ustawiam Zero Export To CT, włączam ładowanie z sieci i blokuję eksport"
+            action = f"Awaryjny SOC — ustawiam {inverter_work_mode_pv_charge_option}, włączam ładowanie z sieci i blokuję eksport"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_export_surplus, False)
@@ -2774,7 +2809,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif mode == "NEGATIVE_PRICE_EXPORT_BLOCK":
             executor_mode = "NEGATIVE_PRICE_EXPORT_BLOCK"
-            action = "Cena sprzedaży ujemna — ustawiam Zero Export To CT i blokuję eksport z baterii"
+            action = f"Cena sprzedaży ujemna — ustawiam {inverter_work_mode_pv_charge_option} i blokuję eksport z baterii"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_export_surplus, False)
@@ -2783,10 +2818,10 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif mode in ("NEGATIVE_IMPORT", "CHEAP_CHARGE", "PROFIT_RECHARGE"):
             action = (
-                "Odtwarzanie energii sprzedanej drogo — ustawiam Zero Export To CT, "
+                f"Odtwarzanie energii sprzedanej drogo — ustawiam {inverter_work_mode_pv_charge_option}, "
                 "ładuję z sieci tylko w wybranym tanim oknie i blokuję eksport"
                 if mode == "PROFIT_RECHARGE"
-                else "Tania energia — ustawiam Zero Export To CT, ładuję z sieci i blokuję eksport"
+                else f"Tania energia — ustawiam {inverter_work_mode_pv_charge_option}, ładuję z sieci i blokuję eksport"
             )
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
@@ -2796,7 +2831,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_discharge_current, inverter_discharge_current_a)
 
         elif mode == "PV_LOW_PRICE_CHARGE":
-            action = "Najgorsza godzina sprzedaży — Zero Export To CT; Deye ładuje magazyn z PV i sprzedaje pozostałą nadwyżkę"
+            action = f"Najgorsza godzina sprzedaży — {inverter_work_mode_pv_charge_option}; Deye ładuje magazyn z PV i sprzedaje pozostałą nadwyżkę"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_grid_charging, False)
@@ -2806,7 +2841,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif mode == "PV_PRICE_EXPORT":
             if full_soc_charge_lock:
-                action = "Magazyn pełny — Zero Export To CT sprzedaje bieżącą nadwyżkę PV bez rozładowywania baterii"
+                action = f"Magazyn pełny — {inverter_work_mode_pv_charge_option} sprzedaje bieżącą nadwyżkę PV bez rozładowywania baterii"
                 data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
                 sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
                 sw(inverter_grid_charging, False)
@@ -2814,7 +2849,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                 num(inverter_max_discharge_current, 0.0)
                 sw(inverter_export_surplus, sell_solar_allowed)
             else:
-                action = "Poza najgorszymi godzinami — zatrzymuję ładowanie baterii i Zero Export To CT sprzedaje nadwyżkę PV"
+                action = f"Poza najgorszymi godzinami — zatrzymuję ładowanie baterii i {inverter_work_mode_pv_charge_option} sprzedaje nadwyżkę PV"
                 data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
                 sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
                 sw(inverter_grid_charging, False)
@@ -2849,7 +2884,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
         elif mode == "SELL_BATTERY_HIGH_PRICE":
             executor_mode = "DISCHARGE_TARGET_HOLD"
-            action = "Cel sprzedaży baterii osiągnięty — Zero Export To CT; kończę rozładowanie, ale Sell Solar nadal przepuszcza nadwyżkę PV"
+            action = f"Cel sprzedaży baterii osiągnięty — {inverter_work_mode_pv_charge_option}; kończę rozładowanie, ale Sell Solar nadal przepuszcza nadwyżkę PV"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_export_surplus, sell_solar_allowed)
@@ -2857,7 +2892,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_discharge_current, inverter_discharge_current_a)
 
         elif mode == "PV_REALITY_HOLD":
-            action = "Realna produkcja PV jest słaba — Zero Export To CT chroni magazyn, a dodatnia cena pozwala sprzedać nadwyżkę PV"
+            action = f"Realna produkcja PV jest słaba — {inverter_work_mode_pv_charge_option} chroni magazyn, a dodatnia cena pozwala sprzedać nadwyżkę PV"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_grid_charging, False)
@@ -2886,7 +2921,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_charge_current, data["huawei_ac_target_current_a"])
 
         elif mode == "PV_CHARGE":
-            action = "Ładowanie z PV — Zero Export To CT; Deye ładuje magazyn i sprzedaje nadwyżkę przy dodatniej cenie"
+            action = f"Ładowanie z PV — {inverter_work_mode_pv_charge_option}; Deye ładuje magazyn i sprzedaje nadwyżkę przy dodatniej cenie"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_grid_charging, False)
@@ -2895,7 +2930,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             num(inverter_max_discharge_current, inverter_discharge_current_a)
 
         elif mode == "EXPENSIVE_SELF_USE":
-            action = "Droga energia — Zero Export To CT; Deye zasila dom i sprzedaje tylko nadwyżkę PV"
+            action = f"Droga energia — {inverter_work_mode_pv_charge_option}; Deye zasila dom i sprzedaje tylko nadwyżkę PV"
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
             sw(inverter_grid_charging, False)
@@ -2914,12 +2949,12 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             executor_mode = "NORMAL_SAFE"
             if night_self_use_active and current_soc > minimum_soc + 1.0:
                 action = (
-                    "Nocna autokonsumpcja — Zero Export To CT; bateria pokrywa odbiory domu "
+                    f"Nocna autokonsumpcja — {inverter_work_mode_pv_charge_option}; bateria pokrywa odbiory domu "
                     f"do minimalnego SOC {minimum_soc:.0f}%"
                 )
                 discharge_current = inverter_discharge_current_a
             else:
-                action = "Normalna praca — Zero Export To CT; Deye sam zarządza domem, magazynem i nadwyżką PV"
+                action = f"Normalna praca — {inverter_work_mode_pv_charge_option}; Deye sam zarządza domem, magazynem i nadwyżką PV"
                 discharge_current = inverter_discharge_current_a
             data["inverter_work_mode_target"] = inverter_work_mode_pv_charge_option
             sel(inverter_work_mode_select, inverter_work_mode_pv_charge_option)
@@ -3056,7 +3091,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
                     return -5 if huawei_stage else 10
                 if entity_id == inverter_max_charge_current:
                     return -4
-            if entity_id in {inverter_work_mode_select, tou_use_timer_entity}:
+            if entity_id in {inverter_work_mode_select, tou_use_timer_switch}:
                 return 0
             if executor_mode == "OFF_GRID":
                 # On a real outage, disabling grid-dependent functions and
@@ -3450,8 +3485,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         buy_price = self._state_float_by_entity(buy_price_entities[0])
         sell_price_sensor_state = self._state_float_by_entity(sell_price_entities[0])
 
-        today_forecast = self._state_float_by_key(CONF_PV_FORECAST_TODAY_SENSOR, None)
-        tomorrow_forecast = self._state_float_by_key(CONF_PV_FORECAST_TOMORROW_SENSOR, None)
+        today_forecast, tomorrow_forecast, pv_forecast_status, pv_forecast_sources = self._pv_forecast_inputs()
         pv_today = today_forecast or 0.0
         pv_tomorrow = tomorrow_forecast or 0.0
 
@@ -4710,6 +4744,8 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
 
             "pv_forecast_today": round(pv_today, 1),
             "pv_forecast_tomorrow": round(pv_tomorrow, 1),
+            "pv_forecast_status": pv_forecast_status,
+            "pv_forecast_sources": pv_forecast_sources,
             "pv_forecast_tomorrow_control": round(pv_tomorrow_for_control, 1),
             "pv_forecast_control_factor": round(pv_forecast_factor, 3),
 
