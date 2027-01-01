@@ -7,11 +7,20 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 from .grid_shift import GridShiftHour, plan_grid_shift
 from .huawei_ac import AC_TO_BATTERY, huawei_charge_budget_w, huawei_charge_current_a
-from .pro_grid import PRO_GRID_OFF, build_pro_grid_balance
+from .pro_grid import PRO_GRID_DEYE_SUM, PRO_GRID_OFF, build_pro_grid_balance
+from .pro_group import (
+    GROUP_EXPORT_RECOVERY_S,
+    GROUP_PRICE_MAX_AGE_S,
+    GROUP_READBACK_MAX_AGE_S,
+    ExportDecision,
+    ExportMember,
+    plan_group_export,
+)
 from .learning import monthly_full_charge_state, update_learning
 from .planner import build_planner_data
 
@@ -31,6 +40,14 @@ from .const import (
     CONF_PRO_EXTERNAL_GRID_SENSOR,
     CONF_PRO_EXTERNAL_IMPORT_POSITIVE,
     CONF_PRO_GRID_COVERAGE_CONFIRMED,
+    CONF_PRO_GROUP_ENABLED,
+    CONF_PRO_GROUP_LIMIT_W,
+    CONF_PRO_GROUP_LIMITS_CONFIRMED,
+    CONF_PRO_GROUP_FIRST_EXPORT_CAP,
+    CONF_PRO_GROUP_SECOND_EXPORT_CAP,
+    CONF_PRO_GROUP_SECOND_SOLAR_SELL,
+    CONF_PRO_GROUP_SECOND_WORK_MODE,
+    CONF_PRO_GROUP_SECOND_GRID,
     CONF_HUAWEI_AC_ENABLED,
     CONF_HUAWEI_AC_POWER_SENSOR,
     CONF_HUAWEI_AC_GARAGE_RESERVE_W,
@@ -3442,6 +3459,191 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             data["deye_command_confirmation_reason"] = "Komendy wysłane — potwierdzenie zostanie sprawdzone w kolejnym cyklu"
         return data
 
+    async def _async_apply_site_control(self, data: dict[str, Any]) -> dict[str, Any]:
+        """One writer per site: use the existing Deye controller or the group."""
+        if not self._conf_bool(CONF_PRO_GROUP_ENABLED, False):
+            data["pro_group_status"] = "WYŁĄCZONE"
+            return await self._async_apply_inverter_control(data)
+        return await self._async_apply_group_export(data)
+
+    async def _async_apply_group_export(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Only write Solar Sell; battery, Time of Use, work mode and caps are read-only."""
+        store = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
+        dry_run = bool(store.get("dry_run", True))
+        control = bool(store.get("enabled", True) and store.get("inverter_control", False))
+        now = dt_util.now()
+        limit = self._conf_float(CONF_PRO_GROUP_LIMIT_W, 0)
+        now_ts = now.timestamp()
+
+        def option(key: str, default: str = "") -> str:
+            return str(self._conf_value(key, default) or "").strip()
+
+        first = (
+            option(CONF_INVERTER_EXPORT_SURPLUS_SWITCH, INVERTER_EXPORT_SURPLUS),
+            option(CONF_INVERTER_WORK_MODE_SELECT, DEFAULT_INVERTER_WORK_MODE_SELECT),
+            option(CONF_GRID_CONNECTION_SENSOR),
+            option(CONF_PRO_GROUP_FIRST_EXPORT_CAP),
+        )
+        second = (
+            option(CONF_PRO_GROUP_SECOND_SOLAR_SELL),
+            option(CONF_PRO_GROUP_SECOND_WORK_MODE),
+            option(CONF_PRO_GROUP_SECOND_GRID),
+            option(CONF_PRO_GROUP_SECOND_EXPORT_CAP),
+        )
+        registry = er.async_get(self.hass)
+
+        def device_for(entity_id: str) -> str | None:
+            entry = registry.async_get(entity_id) if entity_id else None
+            return entry.device_id if entry is not None else None
+
+        def member_device(mapping: tuple[str, str, str, str]) -> str | None:
+            switch, mode, grid, cap = mapping
+            if not (
+                switch.startswith("switch.") and mode.startswith("select.")
+                and grid.startswith("binary_sensor.") and cap.startswith(("number.", "sensor."))
+            ):
+                return None
+            device = device_for(switch)
+            return device if device and all(device_for(entity) == device for entity in mapping) else None
+
+        def raw(entity_id: str, *, age: float = GROUP_READBACK_MAX_AGE_S) -> str:
+            state = self._fresh_state(entity_id, age) if entity_id else None
+            return str(state.state).strip() if state is not None else ""
+
+        def make_member(mapping: tuple[str, str, str, str]) -> ExportMember:
+            switch, mode, grid, cap = mapping
+            switch_state = raw(switch)
+            return ExportMember(
+                switch,
+                {"on": True, "off": False}.get(switch_state),
+                raw(grid, age=120) == "on",
+                raw(mode),
+                self._fresh_power_w(cap, GROUP_READBACK_MAX_AGE_S) if cap else None,
+            )
+
+        d1, d2 = member_device(first), member_device(second)
+        m1, m2 = make_member(first), make_member(second)
+        measured_export = self._as_float(data.get("pro_grid_export_w"), None)
+        if (
+            d1 and d2 and d1 != d2 and math.isfinite(limit) and limit > 0
+            and measured_export is not None and math.isfinite(measured_export) and measured_export > limit
+        ):
+            store["pro_group_stop_until"] = now_ts + GROUP_EXPORT_RECOVERY_S
+
+        if not d1 or not d2 or d1 == d2:
+            decision = ExportDecision(
+                "BŁĘDNA KONFIGURACJA",
+                "Przypisz Solar Sell, tryb, licznik obecności sieci i limit do dwóch odrębnych urządzeń Deye",
+            )
+        else:
+            coverage = data.get("pro_grid_status") == "PODGLĄD"
+            if data.get("pro_grid_source") == PRO_GRID_DEYE_SUM:
+                # The two measurements must represent the two controlled
+                # inverters, not any other sensors or a duplicated branch.
+                readings = data.get("pro_grid_readings", {})
+                coverage = coverage and len(readings) == 2 and {device_for(entity) for entity in readings} == {d1, d2}
+            current_price_entity = str(data.get("sell_price_source_entity") or "")
+            current_price_state = raw(current_price_entity, age=GROUP_PRICE_MAX_AGE_S)
+            current_price = self._as_float(current_price_state, None)
+            planned_price = self._as_float(data.get("sell_price"), None)
+            price = None
+            if (
+                current_price is not None and planned_price is not None
+                and math.isfinite(current_price) and math.isfinite(planned_price)
+            ):
+                price = min(current_price, planned_price)
+            threshold = self._runtime_float("economic_good_sell_price", 0.55)
+            decision = plan_group_export(
+                (m1, m2),
+                limit_w=limit,
+                measured_export_w=measured_export,
+                sell_price=price,
+                minimum_price=threshold,
+                daylight=raw("sun.sun") == "above_horizon",
+                confirmed=coverage and self._conf_bool(CONF_PRO_GROUP_LIMITS_CONFIRMED, False),
+                ready=(
+                    data.get("safe_mode") == "OFF"
+                    and not store.get("battery_trade", False)
+                    and not store.get("profit_mode", False)
+                    and not self._conf_bool(CONF_HUAWEI_AC_ENABLED, False)
+                    and not data.get("huawei_ac_enabled", False)
+                ),
+                recovery=now_ts < store.get("pro_group_stop_until", 0),
+            )
+
+        commands = decision.commands
+        if d1 and d2 and d1 != d2 and not decision.allowed:
+            # A stale cached "on" is not sufficient to permit export, but
+            # it is sufficient to attempt a stop on the mapped device.
+            stop_targets = set(commands)
+            for member in (m1, m2):
+                last = self.hass.states.get(member.switch)
+                if last is not None and last.state == "on":
+                    stop_targets.add((member.switch, False))
+            commands = tuple(sorted(stop_targets))
+        command_text = " | ".join(f"{entity}: {'ON' if turn_on else 'OFF'}" for entity, turn_on in commands)
+        data.update({
+            "mode": "SAFE_MODE" if data.get("safe_mode") == "ON" else "PRO_GROUP_PV_EXPORT",
+            "reason": decision.reason,
+            "pro_group_status": decision.status,
+            "pro_group_reason": decision.reason,
+            "pro_group_limit_w": limit if math.isfinite(limit) else None,
+            "pro_group_budget_w": decision.budget_w,
+            "pro_group_members": {
+                member.switch: {"cap_w": member.cap_w, "solar_sell": member.on, "work_mode": member.work_mode}
+                for member in (m1, m2) if member.switch
+            },
+            "pro_group_allowed": list(decision.allowed),
+            "pro_group_plan": command_text or "Brak komend",
+            "inverter_control_enabled": control,
+            "inverter_control_dry_run": "ON" if dry_run else "OFF",
+            "inverter_control_config_source": "HomeOn Pro — wspólna zgoda Solar Sell",
+            "inverter_control_executor_mode": "PRO_GROUP_PV_EXPORT",
+            "inverter_control_action": decision.reason,
+            "inverter_control_safe_export_limit_w": decision.budget_w,
+            "inverter_control_safe_to_sell_kwh": 0.0,
+            "inverter_control_last_run": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "inverter_deye_plan": command_text or "Brak komend",
+            "deye_driver_safety_status": "DISABLED" if not control else "DRY_RUN" if dry_run else "GROUP",
+            "deye_driver_block_reason": decision.reason,
+            "deye_command_confirmation": "IDLE",
+        })
+        if not control or dry_run or not commands:
+            data["inverter_control_last_result"] = (
+                "Sterowanie wyłączone" if not control else f"DRY-RUN: {command_text or 'brak komend'}"
+                if dry_run else "Brak zmian do wysłania"
+            )
+            return data
+
+        actions: list[str] = []
+        for entity, turn_on in commands:
+            # Recheck the live toggle after any awaited command. A switch
+            # change or reload requested during this refresh applies immediately.
+            live_store = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id)
+            if (
+                live_store is not store or not self._conf_bool(CONF_PRO_GROUP_ENABLED, False)
+                or not store.get("enabled", True) or store.get("dry_run", True)
+                or not store.get("inverter_control", False)
+            ):
+                break
+            # Never delay a stop because of an earlier start request.
+            if turn_on:
+                # Allow time for Deye to report a previous command; do not
+                # retry every poll or open both outputs in one refresh.
+                min_interval = max(30.0, self._runtime_float("deye_min_command_interval_seconds", 120.0))
+                if now_ts - store.get("pro_group_last_start", 0) < min_interval:
+                    data["inverter_control_last_result"] = "Oczekuję na aktualny odczyt przed kolejną zgodą"
+                    return data
+                store["pro_group_last_start"] = now_ts
+            await self._async_set_switch(entity, turn_on, actions)
+        failed = any("BŁĄD" in action or "brak encji" in action for action in actions)
+        data["inverter_control_last_result"] = " | ".join(actions) or "Przerwano — zmieniono konfigurację sterowania"
+        data["deye_command_confirmation"] = "NOT_APPLIED" if failed else "SENT" if actions else "IDLE"
+        data["deye_driver_safety_status"] = "COMMAND_ERROR" if failed else "GROUP"
+        if failed:
+            data["pro_group_status"] = "BŁĄD POLECENIA"
+        return data
+
     async def _async_update_data(self) -> dict:
         store = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
         enabled = bool(store.get("enabled", True))
@@ -4627,8 +4829,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
             self._homeon_last_mode_ts = now_ts
             self._homeon_last_mode_reason = str(reason)
         # HOMEON_MODE_HYSTERESIS_END
-        # Pilot telemetry is deliberately isolated from the existing planner
-        # and Deye actuator. Selecting a source does not send any new commands.
+        # Selecting a balance source still does not activate the group writer.
         pro_grid = build_pro_grid_balance(
             source=self._conf_value(CONF_PRO_GRID_SOURCE, PRO_GRID_OFF),
             deye_import_positive=self._entity_id_list(self._conf_value(CONF_PRO_DEYE_IMPORT_POSITIVE)),
@@ -4858,7 +5059,7 @@ class HomeOnEnergyCoordinator(DataUpdateCoordinator):
         data.update(sell_stats)
         data = await update_learning(self, data)
         data = build_planner_data(self, data)
-        data = await self._async_apply_inverter_control(data)
+        data = await self._async_apply_site_control(data)
         event_mode = str(data.get("mode", "UNKNOWN"))
         event_confirmation = str(data.get("deye_command_confirmation", "UNKNOWN"))
         last_event_mode = str(getattr(self, "_homeon_last_event_mode", ""))
