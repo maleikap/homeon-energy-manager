@@ -1,6 +1,6 @@
 # Changelog
 
-## Niewydane
+## 1.2.67
 
 - Opcjonalne wspólne sterowanie **Solar Sell** dwóch niezależnych Deye na jednym przyłączu. Zgoda na eksport nadwyżki PV zależy od ceny, potwierdzonego wspólnego pomiaru i odczytanych sprzętowych limitów obu urządzeń.
 - Nowy tryb nie zastępuje niezależnego sprzętowego ogranicznika eksportu. Nie zmienia limitów, trybów pracy, prądów ani programów Time of Use i nie wymusza sprzedaży baterii.
